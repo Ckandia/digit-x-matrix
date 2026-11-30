@@ -1,3 +1,6 @@
+## V3 two-contract baskets (Nov 2026)
+- Baskets are exactly 2 contracts; digit basket from the ranked digits (2 of top 3 must agree); Only Ups + Only Downs on strong momentum with a net-profit proposal check; Rise/Fall dropped; precision guard. Details: CHANGES-V3.md.
+
 ## V2 direction fix (Nov 2026)
 - Third contract only from a live trend + last 5 non-flat moves; NO DIRECTION = no basket. Baskets priced first, bought together or not at all. Details: CHANGES-V2.md (supersedes 'no trend needed').
 

@@ -644,8 +644,8 @@ const AiAgentPanel = ({
                                 disabled={!config || status === 'connecting'}
                                 onChange={e => config && setConfig({ ...config, basket_mode: e.target.checked, basket_keys: config.basket_keys ?? ALL_BASKET_KEYS })}
                             />{' '}
-                            <strong>{localize('3-contract basket: buy three contracts at the same time')}</strong>{' '}
-                            <InfoNote text={localize('ONE confirmed contract is enough: when Even, Odd, Over 4 or Under 5 has 2 ticks in a row and at least 2 of the 4 key digits (1st, 2nd, 3rd most and least frequent) back it, the AI buys the basket that contract belongs to (it adds the favoured contract of the other digit class). A full digit pair also fires. Each signal buys 3 contracts in the same tick, with no wait: the two digit contracts plus ONE directional contract chosen from the live chart: Only Ups / Only Downs when a confirmed trend is backed by the last 3 moves and 4 of the last 5 non-flat moves (stakes 40/40/20), Rise / Fall when a confirmed trend is backed by 3 of the last 5 moves (stakes 35/35/30). With no confirmed trend, or a trend that conflicts with the recent moves, there is NO DIRECTION and no basket is bought. All the contracts are priced first and bought together, or none. The stake is the TOTAL of the three. All three lose: total x1.5 next time. Some win but the net is a loss: same total. Net profit: back to the base total. Overrides Pairs only and the contract families while on.')} />
+                            <strong>{localize('2-contract basket: buy exactly two contracts at the same time')}</strong>{' '}
+                            <InfoNote text={localize('The AI picks ONE basket per signal, never a mix, or waits. Digit basket: the 1st, 2nd and 3rd most frequent digits are read in rank order and the basket most of them qualify for is chosen (2, 4, 6 = Even + Under 5); at least 2 of the 3 must agree, and one of its contracts must show 2 ticks in a row. Only Ups + Only Downs: only with strong momentum (a confirmed trend, the last 3 moves with it, 4 of the last 5) and only if the live prices pay a net profit when one leg wins. Rise / Fall are not traded. Both contracts are priced first and bought together, or none; each gets half of the total stake. Digit entries are blocked when the market precision is unconfirmed or inconsistent. Both lose: total x1.5 next time. Some win but the net is a loss: same total. Net profit: back to the base total. No basket can guarantee a profit: every contract has a negative expected value.')} />
                         </label>
                         {config?.basket_mode === true &&
                             BASKET_BASES.map(base => (
@@ -664,18 +664,6 @@ const AiAgentPanel = ({
                                     {localize(base.label)} ({localize('blind spot')} {base.blind})
                                 </label>
                             ))}
-                        {config?.basket_mode === true && (
-                            <label style={{ display: 'block', marginLeft: 18 }}>
-                                <input
-                                    type='checkbox'
-                                    checked={config.basket_cover === true}
-                                    disabled={status === 'connecting'}
-                                    onChange={e => setConfig({ ...config, basket_cover: e.target.checked })}
-                                />{' '}
-                                <strong>{localize('Add a cover contract: Differs')}</strong>{' '}
-                                <InfoNote text={localize('A 4th contract in the basket: Differs from the least frequent digit (stakes 35/35/15/15 with Only Ups / Downs, 30/30/25/15 with Rise / Fall). It wins about 9 times in 10 but pays only a few percent, so it softens a losing basket instead of turning it into a win. Because it usually returns something, a losing basket then counts as a partial loss and the total stake stays the same instead of growing x1.5. It does not change the odds: every contract still has a negative expected value.')} />
-                            </label>
-                        )}
                     </div>
                     <div className='ai-agent-panel__hint'>
                         <label style={{ display: 'block' }}>

@@ -1,6 +1,7 @@
 // Pure checks for the run-bias module: runs of 2 / 3+ ticks in a row in favour of a contract, analysed per level.
 import assert from 'node:assert/strict';
-import { classifyDirection, PAIR_PATTERNS, BASKET_BASE_KEYS, ONLY_RUN_PROFIT, MOMENTUM_TICKS, basketFor, replayBasket, replayPair, computeRunBias, computeRunSignals, favourFlags, runStats, settleAt, replayOutcomes, lastDigit, inferDecimals, LEVELS, FRESH_SLACK, ENTRY_DELAY } from '../src/runBias.js';
+import { classifyDirection, PAIR_PATTERNS, BASKET_BASE_KEYS, BASKET_KEYS, ONLY_RUN_PROFIT, MOMENTUM_TICKS, basketFor, replayBasket, replayPair, computeRunBias, computeRunSignals, favourFlags, runStats, settleAt, replayOutcomes, lastDigit, inferDecimals, LEVELS, FRESH_SLACK, ENTRY_DELAY } from '../src/runBias.js';
+import { rankedBase } from '../src/digitFrequency.js';
 
 const px = digits => digits.map((d, i) => Number((100 + i * 0.1 + d / 100).toFixed(2)));
 const row = (prices, key) => computeRunBias(prices, 2).rows.find(r => r.key === key);
@@ -100,10 +101,14 @@ for (const dp of [2, 3, 4]) {
     const truth = prices.map(p => Number(p.toFixed(dp).slice(-1)));
     const zeros = truth.filter(d => d === 0).length;
     assert.ok(zeros > 10, `the ${dp}dp walk has digit 0 ticks`);
-    // wrong reported pip sizes (fallback 2 for a 4dp market, 4 for a 2dp market) must not change the answer
-    for (const reported of [2, 3, 4, undefined]) {
+    // ONE authoritative precision source (Deriv's pip size): the right pip size reads the digits correctly; a wrong or unknown one is never guessed,
+    // it BLOCKS digit entries (precision.ok = false) while the price-based contracts keep working
+    for (const reported of [2, 3, 4, null]) {
         const scan = computeRunBias(prices, reported, 400);
-        assert.equal(scan.decimals, dp, `reported ${reported} dp, prices say ${dp}`);
+        assert.equal(scan.precision.ok, reported === dp, `reported ${reported} dp, prices say ${dp}: ${scan.precision.reason}`);
+        if (reported === dp) assert.equal(scan.decimals, dp);
+        const blocked = computeRunSignals(scan, 'T').filter(sg => sg.pair_types && sg.entry);
+        if (reported !== dp) assert.equal(blocked.length, 0, 'no digit pair entry on a market with unconfirmed or inconsistent precision');
     }
     // digit 0 counted as an even / under-5 tick at the real place, in every market
     const f = favourFlags(prices, dp);
@@ -221,10 +226,9 @@ assert.ok(computeRunSignals(zigScan, 'T').filter(x => x.pair_key === 'fall_even'
 // without the bullish trend (a straight climb has no swing highs) Rise + Odd is never an entry
 assert.equal(climbScan.trend, 'none');
 assert.ok(computeRunSignals(climbScan, 'T').filter(x => x.pair_key === 'rise_odd').every(x => !x.entry), 'no trend, no Rise + Odd entry');
-// every pair signal carries the chart direction and whether it is momentum (3 ticks in the trend's way) or drift
-for (const x of computeRunSignals(zigScan, 'T').filter(y => y.pair_types)) assert.ok(['bullish', 'bearish', 'none'].includes(x.trend) && typeof x.momentum === 'boolean');
+// every pair signal carries the chart trend (the cross pairs still use it; baskets do not)
+for (const x of computeRunSignals(zigScan, 'T').filter(y => y.pair_types)) assert.ok(['bullish', 'bearish', 'none'].includes(x.trend));
 assert.ok(zigScan.rise_run >= 3 && zigScan.fall_run === 0);
-assert.ok(computeRunSignals(zigScan, 'T').filter(y => y.pair_key === 'rise_odd').every(y => y.momentum === true), 'a bullish chart with 3 rising ticks is momentum');
 // every pair signal carries its key
 for (const x of computeRunSignals(zigScan, 'T').filter(y => y.pair_types)) assert.ok(typeof x.pair_key === 'string');
 
@@ -236,83 +240,68 @@ for (const s of computeRunSignals(scan, 'R_TEST')) {
     else assert.equal(s.run_id, undefined);
 }
 
-// ---- THE BASKET ENTRY: judged on the three contracts the AI buys -----------------------------------------------------------------------------
+// ---- THE BASKET: exactly two contracts, setups 1-5 ----------------------------------------------------------------------------------------
 {
-    // setup numbers 1-16: base x (bullish momentum, bearish momentum, bullish drift, bearish drift)
     const expect = [
-        ['even_under5', 'bullish', true, 1, ['DIGITEVEN', 'DIGITUNDER', 'RUNHIGH']],
-        ['even_under5', 'bearish', true, 2, ['DIGITEVEN', 'DIGITUNDER', 'RUNLOW']],
-        ['even_under5', 'bullish', false, 3, ['DIGITEVEN', 'DIGITUNDER', 'CALL']],
-        ['even_under5', 'bearish', false, 4, ['DIGITEVEN', 'DIGITUNDER', 'PUT']],
-        ['odd_over4', 'bullish', true, 5, ['DIGITODD', 'DIGITOVER', 'RUNHIGH']],
-        ['odd_over4', 'bearish', false, 8, ['DIGITODD', 'DIGITOVER', 'PUT']],
-        ['even_over4', 'bearish', true, 10, ['DIGITEVEN', 'DIGITOVER', 'RUNLOW']],
-        ['even_over4', 'bullish', false, 11, ['DIGITEVEN', 'DIGITOVER', 'CALL']],
-        ['odd_under5', 'bullish', true, 13, ['DIGITODD', 'DIGITUNDER', 'RUNHIGH']],
-        ['odd_under5', 'bearish', false, 16, ['DIGITODD', 'DIGITUNDER', 'PUT']],
+        ['even_under5', 1, ['DIGITEVEN', 'DIGITUNDER']],
+        ['odd_over4', 2, ['DIGITODD', 'DIGITOVER']],
+        ['even_over4', 3, ['DIGITEVEN', 'DIGITOVER']],
+        ['odd_under5', 4, ['DIGITODD', 'DIGITUNDER']],
+        ['only_ud', 5, ['RUNHIGH', 'RUNLOW']],
     ];
-    for (const [key, dir, mom, number, types] of expect) {
-        const b = basketFor(key, dir, mom);
-        assert.equal(b.number, number, `${key} ${dir} ${mom}`);
+    for (const [key, number, types] of expect) {
+        const b = basketFor(key);
+        assert.equal(b.number, number, key);
         assert.deepEqual(b.types, types);
-        assert.deepEqual(b.shares, mom ? [0.4, 0.4, 0.2] : [0.35, 0.35, 0.3]);
+        assert.deepEqual(b.shares, [0.5, 0.5]);
     }
-    const all = BASKET_BASE_KEYS.flatMap(k => [true, false].flatMap(m => ['bullish', 'bearish'].map(d => basketFor(k, d, m).number)));
-    assert.deepEqual([...all].sort((a, b) => a - b), Array.from({ length: 16 }, (_, i) => i + 1), 'all 16 setups exist exactly once');
-    assert.equal(basketFor('even_under5', 'none', true), null);
-    assert.equal(basketFor('rise_odd', 'bullish', true), null);
+    assert.deepEqual(BASKET_BASE_KEYS, ['even_under5', 'odd_over4', 'even_over4', 'odd_under5']);
+    assert.equal(basketFor('rise_odd'), null);
+    assert.equal(basketFor('fall_even'), null);
 
-    // replay, DRIFT: digits 0,2 (pattern of 2 ends at tick 1), entry tick 2, exit tick 3 = 100.18: Even wins, Under 5 loses, Rise wins
+    // replay: digits 0,2 (pattern of 2 ends at tick 1), entry tick 2, exit tick 3 = 100.18: Even wins, Under 5 loses. Half the stake on each leg.
     const drift = [100.1, 100.12, 100.15, 100.18, 100.19, 100.17];
     const pp = PAIR_PATTERNS.find(x => x.key === 'even_under5');
     const flags = favourFlags(drift, 2);
     const flag = drift.map(p => pp.digits.includes(lastDigit(p, 2)));
-    const rd = replayBasket(pp, flag, drift, flags, 2, 2, () => 'bullish');
+    const rd = replayBasket(pp, flag, drift, flags, 2, 2);
     assert.equal(rd.n, 1);
-    assert.ok(Math.abs(rd.avg_net - (0.35 * 0.95 - 0.35 + 0.3 * 0.95)) < 0.002, `drift basket net ${rd.avg_net}`);
+    assert.ok(Math.abs(rd.avg_net - (0.5 * 0.95 - 0.5)) < 0.002, `one leg wins, one loses: net ${rd.avg_net}`);
     assert.equal(rd.sweeps, 0);
-    assert.equal(replayBasket(pp, flag, drift, flags, 2, 2, () => 'none').n, 0, 'no chart direction = no basket replayed');
     // a pattern too close to the end of the history has no exit tick yet: not counted
-    assert.equal(replayBasket(pp, flag, drift.slice(0, 3), favourFlags(drift.slice(0, 3), 2), 2, 2, () => 'bullish').n, 0);
-
-    // replay, MOMENTUM: Even + Over 4 on 6,8,6,8 (all rising), the pattern of 4 ends at tick 3 after 3 rises in a row -> Only Ups on 2 ticks
+    assert.equal(replayBasket(pp, flag, drift.slice(0, 3), favourFlags(drift.slice(0, 3), 2), 2, 2).n, 0);
+    // Even + Over 4 on 6,8,6,8: exit tick 5 = 100.22 (digit 2): Even wins, Over 4 loses
     const mom = [100.06, 100.08, 100.16, 100.18, 100.2, 100.22, 100.24];
     const pp2 = PAIR_PATTERNS.find(x => x.key === 'even_over4');
-    const flags2 = favourFlags(mom, 2);
-    const flag2 = mom.map(p => pp2.digits.includes(lastDigit(p, 2)));
-    const rm = replayBasket(pp2, flag2, mom, flags2, 4, 2, () => 'bullish');
+    const rm = replayBasket(pp2, mom.map(p => pp2.digits.includes(lastDigit(p, 2))), mom, favourFlags(mom, 2), 4, 2);
     assert.equal(rm.n, 1);
-    // exit tick = entry (4) + 2 = 6 -> digit 4: Even wins, Over 4 loses; Only Ups: 100.22 > 100.20 and 100.24 > 100.22 -> wins
-    assert.ok(Math.abs(rm.avg_net - (0.4 * 0.95 - 0.4 + 0.2 * ONLY_RUN_PROFIT)) < 0.002, `momentum basket net ${rm.avg_net}`);
-    // the same pattern in a bearish chart builds a different basket: no 3-tick fall run, so drift = Even + Over 4 + FALL (35/35/30), exit tick 5 = 100.22:
-    // Even wins (digit 2), Over 4 loses, Fall loses (100.22 is not below 100.20)
-    const rb = replayBasket(pp2, flag2, mom, flags2, 4, 2, () => 'bearish');
-    assert.equal(rb.n, 1);
-    assert.ok(Math.abs(rb.avg_net - (0.35 * 0.95 - 0.35 - 0.3)) < 0.002, `bearish drift basket net ${rb.avg_net}`);
-    assert.equal(rb.sweeps, 0);
-    // a full sweep is counted: all three lose
+    assert.ok(Math.abs(rm.avg_net - (0.5 * 0.95 - 0.5)) < 0.002, `net ${rm.avg_net}`);
+    // both legs win when the exit digit is in both legs' digits (0, 2, 4 for Even + Under 5): +0.95 per 1.00 total
+    const both = [100.1, 100.12, 100.15, 100.14, 100.19];
+    const wb = replayBasket(pp, both.map(p => pp.digits.includes(lastDigit(p, 2))), both, favourFlags(both, 2), 2, 2);
+    assert.equal(wb.n, 1);
+    assert.ok(Math.abs(wb.avg_net - 0.95) < 0.002, `both legs win: ${wb.avg_net}`);
+    // a full sweep is counted: both lose
     const sweep = [100.1, 100.12, 100.15, 100.19, 100.18, 100.19];
-    const sw = replayBasket(pp, sweep.map(p => pp.digits.includes(lastDigit(p, 2))), sweep, favourFlags(sweep, 2), 2, 2, () => 'bearish');
+    const sw = replayBasket(pp, sweep.map(p => pp.digits.includes(lastDigit(p, 2))), sweep, favourFlags(sweep, 2), 2, 2);
     assert.equal(sw.n, 1);
-    assert.equal(sw.sweeps, 1, 'exit digit 9: Even loses, Under 5 loses, and Fall loses (100.19 is above 100.15) = a full sweep');
+    assert.equal(sw.sweeps, 1, 'exit digit 9: Even loses and Under 5 loses = a full sweep');
     assert.ok(Math.abs(sw.avg_net - -1) < 0.002, 'a full sweep loses the whole total stake');
 }
 
-// Property check over many random markets: a basket entry is always a digit-pair entry (2 consecutive ticks + the digit frequency) with a chart direction and a setup that matches
-// the AI's table; and the path is reachable (some market does produce one).
+// Property check over many random markets: every basket entry is exactly two contracts, its setup number matches the AI's table, a market never
+// has more than one basket entry per look, and both basket kinds are reachable.
 {
     let seed = 12345;
     const rnd = () => {
         seed = (seed * 1664525 + 1013904223) % 4294967296;
         return seed / 4294967296;
     };
-    let fired = 0;
-    let looked = 0;
-    let loose = 0;
+    let digit_baskets = 0;
+    let directional = 0;
     let rejected = 0;
-    let strong = 0;
-    let moderate = 0;
-    for (let m = 0; m < 400; m++) {
+    let singles = 0;
+    for (let m = 0; m < 600; m++) {
         let price = 1000;
         const drift = (rnd() - 0.5) * 0.4;
         const prices = [];
@@ -321,41 +310,48 @@ for (const s of computeRunSignals(scan, 'R_TEST')) {
             prices.push(price);
         }
         const scan = computeRunBias(prices, 2);
-        for (const sg of computeRunSignals(scan, 'X').filter(x => x.pair_types)) {
-            if (!BASKET_BASE_KEYS.includes(sg.pair_key)) {
-                assert.equal(sg.basket_entry, undefined, 'only the four digit bases carry a basket');
+        const sigs = computeRunSignals(scan, 'X');
+        const entries = sigs.filter(x => x.basket_entry === true);
+        assert.ok(entries.length <= 1, 'ONE basket per market per look: never two basket types together');
+        for (const sg of sigs.filter(x => x.pair_types)) {
+            if (!BASKET_KEYS.includes(sg.pair_key)) {
+                assert.equal(sg.basket_entry, undefined, 'only the basket keys carry a basket');
                 continue;
             }
-            looked += 1;
-            const b = basketFor(sg.pair_key, sg.basket_direction, sg.momentum);
-            assert.equal(sg.basket_setup, b ? b.number : null, 'the signal names the same setup the AI will build');
+            const b = basketFor(sg.pair_key);
+            assert.equal(sg.pair_types.length, 2, 'EXACTLY two contracts');
+            assert.deepEqual(sg.pair_types, b.types);
+            assert.equal(sg.basket_setup === null || sg.basket_setup === b.number, true, 'the signal names the same setup the AI will build');
+            assert.equal(sg.basket_direction, undefined);
+            assert.equal(sg.cover_digit, undefined);
             if (!sg.basket_entry) {
-                if (sg.entry && !sg.basket_direction) {
-                    rejected += 1;
-                    assert.ok(/^NO DIRECTION/.test(sg.basket_reject), 'a pair entry with no direction says so');
-                    assert.equal(sg.basket_setup, null);
-                }
+                if (sg.basket_reject !== undefined) assert.equal(sg.basket_setup, null);
+                if (sg.pair_key !== 'only_ud' && sg.basket_reject) rejected += 1;
                 continue;
             }
-            fired += 1;
-            assert.ok(sg.entry, 'a basket entry is also a digit-pair entry');
-            assert.ok(sg.basket_direction === 'bullish' || sg.basket_direction === 'bearish', 'the third contract always has a LIVE direction');
-            assert.equal(sg.basket_direction, scan.direction);
-            assert.equal(scan.trend, sg.basket_direction, 'a basket needs the confirmed trend to agree with the direction: no default, no last-tick guess');
-            assert.ok(sg.audit && sg.audit.setup === sg.basket_setup && sg.audit.path === (sg.single_basket ? 'single' : 'pair'), 'the audit record names the setup');
-            if (sg.momentum) strong += 1; else moderate += 1;
-            assert.equal(sg.basket.third, b.types[2]);
-            // FAST rule: 2 consecutive ticks + the digit frequency favouring the digit legs + a chart direction. Nothing else holds the basket back.
-            assert.equal(sg.run.min_run, 2, 'a basket fires on the 2-tick level');
-            assert.ok(sg.digit_freq && sg.digit_freq.favoured, 'the digit frequency favours the digit legs');
-            if (!(sg.basket.third_bias >= 55) || (sg.basket.outcomes >= 10 && sg.basket.avg_net < 0)) loose += 1; // would have waited under the old rules
-            assert.equal(sg.momentum, sg.basket.regime === 'momentum');
+            assert.equal(sg.basket_setup, b.number);
+            assert.ok(sg.audit && sg.audit.setup === b.number && sg.audit.legs.length === 2 && sg.audit.kind === b.kind, 'the audit record names the setup and its two contracts');
+            assert.deepEqual(sg.audit.shares_stake, [0.5, 0.5]);
+            if (b.kind === 'digit') {
+                digit_baskets += 1;
+                assert.equal(sg.run.min_run, 2, 'a digit basket fires on the 2-tick level');
+                assert.ok(sg.audit.path === 'pair' || sg.audit.path === 'single');
+                if (sg.single_basket) singles += 1;
+                const rb = rankedBase(scan.digits);
+                assert.equal(rb.key, sg.pair_key, 'the basket is the one the RANKED digits select');
+                assert.ok(rb.qualifies, 'and at least 2 of the 3 most frequent digits agree');
+            } else {
+                directional += 1;
+                assert.equal(sg.audit.path, 'directional');
+                assert.ok(scan.direction_info.klass.startsWith('strong_'), 'Only Ups + Only Downs needs strong momentum');
+                assert.deepEqual(sg.pair_types, ['RUNHIGH', 'RUNLOW']);
+            }
         }
     }
-    assert.ok(looked > 0 && fired > 0, `basket entries must be reachable (looked ${looked}, fired ${fired})`);
-    assert.ok(rejected > 0, `pair entries with no direction must be rejected, not defaulted (${rejected})`);
-    assert.ok(strong > 0 && moderate > 0, `both regimes must be reachable (strong ${strong}, moderate ${moderate})`);
-    assert.ok(loose > 0, `the AI no longer waits for the third contract's bias or the basket replay (${loose} of ${fired} entries would have waited before)`);
+    assert.ok(digit_baskets > 0, `digit baskets must be reachable (${digit_baskets})`);
+    assert.ok(directional > 0, `the directional basket must be reachable (${directional})`);
+    assert.ok(rejected > 0, `rejected baskets say why (${rejected})`);
+    console.log(`random markets: ${digit_baskets} digit baskets (${singles} single-leg), ${directional} Only Ups + Only Downs, ${rejected} rejected`);
 }
 
 console.log('runBias checks passed');

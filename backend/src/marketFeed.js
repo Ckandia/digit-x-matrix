@@ -100,6 +100,9 @@ export class MarketFeed {
         // the authoritative values from active_symbols as soon as they arrive.
         this.pip_sizes = new Map(Object.entries(FALLBACK_PIP_SIZE));
         this._pending_history = new Map(); // symbol -> raw prices awaiting pip size
+        // Symbols whose precision Deriv itself has confirmed (active_symbols or a tick frame). The fallback table above is NOT confirmed: digit entries
+        // stay blocked on a symbol until Deriv confirms its precision (see checkPrecision in runBias.js).
+        this.pip_confirmed = new Set();
         for (const { symbol } of DIGIT_SYMBOLS) {
             this.windows.set(symbol, createDigitWindow());
             this.priceWindows.set(symbol, createPriceWindow());
@@ -163,10 +166,10 @@ export class MarketFeed {
         }
         // Run bias: how often 3+ ticks in a row favoured each contract, and whether such a run is happening right now (an ENTRY signal).
         if (cached.run_key !== cache_key) {
-            cached.run_bias = computeRunBias(priceWindow.prices, this.getPipSize(symbol), priceWindow.total);
-            if (cached.run_bias.decimals !== undefined && cached.run_bias.decimals !== cached.run_bias.reported_decimals && !(this._dp_warned ??= new Set()).has(symbol)) {
+            cached.run_bias = computeRunBias(priceWindow.prices, this.getPipSize(symbol), priceWindow.total, this.pip_confirmed.has(symbol));
+            if (cached.run_bias.precision && !cached.run_bias.precision.ok && !(this._dp_warned ??= new Set()).has(symbol)) {
                 this._dp_warned.add(symbol);
-                console.warn(`[marketFeed] ${symbol}: pip size says ${cached.run_bias.reported_decimals} decimals but its prices print ${cached.run_bias.decimals}; the prices are used for the digits.`);
+                console.warn(`[marketFeed] ${symbol}: ${cached.run_bias.precision?.reason ?? 'precision mismatch'}; digit-based entries are blocked on this market until it is consistent.`);
             }
             cached.run_signals = computeRunSignals(cached.run_bias, symbol);
             cached.run_key = cache_key;
@@ -373,6 +376,7 @@ export class MarketFeed {
                 }
                 if (entry_symbol && Number.isInteger(dp) && dp >= 0 && dp <= 8) {
                     this.pip_sizes.set(entry_symbol, dp);
+                    this.pip_confirmed.add(entry_symbol);
                 }
             }
             // Any history that landed before we knew the precision was parsed with a
@@ -424,7 +428,10 @@ export class MarketFeed {
             const priceWindow = this.priceWindows.get(symbol);
             if (!window || !priceWindow) return;
             // The tick frame is the most authoritative source when present.
-            if (Number.isInteger(pip_size)) this.pip_sizes.set(symbol, pip_size);
+            if (Number.isInteger(pip_size)) {
+                this.pip_sizes.set(symbol, pip_size);
+                this.pip_confirmed.add(symbol);
+            }
             pushDigit(window, lastDigitOf(quote, this.pip_sizes.get(symbol)));
             pushPrice(priceWindow, quote);
             this._emit(symbol, { quote: Number(quote), pip_size: this.pip_sizes.get(symbol), epoch: data.tick.epoch });

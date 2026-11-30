@@ -1,3 +1,6 @@
+## V3: two-contract baskets (latest)
+See `CHANGES-V3.md`: exactly two contracts per basket (Even+Under 5, Odd+Over 4, Even+Over 4, Odd+Under 5 chosen from the RANKED digits, or Only Ups + Only Downs on strong momentum when one winning leg pays more than the total stake). Rise/Fall, the third contract and the Differs cover are gone from baskets. Digit entries are blocked when the market precision is unconfirmed or inconsistent. Martingale/recovery untouched; per-leg split is now 50/50 and the minimum total is 0.70.
+
 ## V2: direction fix + all-or-nothing purchase (latest, November 2026)
 See `CHANGES-V2.md`: the third contract comes only from a live trend plus the last 5 non-flat moves (strong = Only Ups/Downs, moderate = Rise/Fall, otherwise NO DIRECTION and no basket); every basket is priced first and bought together or not at all; the AI only buys what the backend names (direction and setup number); each signal is logged in full. This replaces the earlier "no confirmed trend is needed" rule.
 

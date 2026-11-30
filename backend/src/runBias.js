@@ -17,14 +17,14 @@
 // validated edge, and every contract still pays less than 2x. The numbers are here so the AI has a consistent, fast signal.
 
 import { detectTrend, TREND_WINDOW } from './trend.js';
-import { digitFrequency, preferredBase, DIGIT_GATE_ON } from './digitFrequency.js';
+import { digitFrequency, rankedBase, DIGIT_GATE_ON } from './digitFrequency.js';
 
 export const MIN_RUN = 2; // the shortest run any contract is analysed on
 export const RUN_WINDOW = 300; // ticks the bias is measured on (the freshest, so it follows the market)
 export const MIN_RUN_SAMPLE = 60; // ticks needed before anything is reported
 export const MIN_ENTRY_BIAS_EDGE = 5; // bias must be at least 55 for an entry signal
 export const SINGLE_BASKET_ON = (process.env.SINGLE_BASKET ?? 'on') !== 'off'; // ONE confirmed digit contract is enough to buy the basket it belongs to
-export const MOMENTUM_TICKS = 3; // the last 3 ticks all moved the trend's way = momentum (Only Ups / Only Downs); otherwise drift (Rise / Fall)
+export const MOMENTUM_TICKS = 3; // the last 3 ticks all moved the trend's way = strong momentum, the only thing that qualifies the Only Ups + Only Downs basket
 export const FRESH_SLACK = 1; // a level still fires when the run is at most this many ticks past it (a late poll), never on an old run
 const MAX_EXTRA_SIGNALS = 3; // per symbol, besides the entry signals
 
@@ -222,44 +222,32 @@ export function replayPair(pair, flag, prices, min_run, decimals = 2) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// THE 3-CONTRACT BASKET, judged as the basket the AI really buys. One digit-pair pattern + a third contract chosen by the chart:
-//   direction = the 1-tick chart trend (bullish / bearish; 'none' = no basket)
-//   momentum  = the last MOMENTUM_TICKS ticks all moved that way  -> Only Ups / Only Downs (2 ticks), stakes 40/40/20
-//   otherwise = drift                                             -> Rise / Fall (1 tick),            stakes 35/35/30
-// The setup number (1-16) is fixed here and the AI checks it against its own table, so backend and AI can never disagree on what a signal buys.
+// THE 2-CONTRACT BASKET. Exactly two contracts, one basket type per signal, never mixed:
+//   digit basket       Even + Under 5 (1), Odd + Over 4 (2), Even + Over 4 (3), Odd + Under 5 (4): chosen from the RANKED digits (rankedBase)
+//   directional basket Only Ups + Only Downs (5): bought only when the chart is moving with strong momentum (classifyDirection) and the live
+//                      proposals show a net profit when one leg wins (checked by the AI, which holds the proposal prices)
+// Rise / Fall and the third / cover contracts are not part of any basket. Each leg gets half of the total stake.
+// The setup number (1-5) is fixed here and the AI checks it against its own table, so backend and AI can never disagree on what a signal buys.
 // ---------------------------------------------------------------------------------------------------------------------------------
-export const BASKET_BASE_KEYS = ['even_under5', 'odd_over4', 'even_over4', 'odd_under5']; // setups 1-4, 5-8, 9-12, 13-16
-export const BASKET_MOMENTUM_SHARES = [0.4, 0.4, 0.2];
-export const BASKET_DRIFT_SHARES = [0.35, 0.35, 0.3];
-// Profit per unit staked on a winning leg. Digit and Rise/Fall legs pay about 0.95. Only Ups / Only Downs over 2 ticks win about a quarter of the
+export const BASKET_BASE_KEYS = ['even_under5', 'odd_over4', 'even_over4', 'odd_under5']; // digit baskets, setups 1-4
+export const BASKET_ONLY_KEY = 'only_ud'; // Only Ups + Only Downs, setup 5
+export const BASKET_KEYS = [...BASKET_BASE_KEYS, BASKET_ONLY_KEY];
+export const BASKET_SHARES = [0.5, 0.5];
+// Profit per unit staked on a winning leg. Digit legs pay about 0.95. Only Ups / Only Downs over 2 ticks win about a quarter of the
 // time on a random walk, so at the same ~5% margin they pay about 0.95 / 0.25 - 1 = 2.8. It is an ESTIMATE (the real payout comes from Deriv's
 // proposal): it only decides whether the replayed basket was above or below break-even, it never moves a stake.
 export const ONLY_RUN_PROFIT = 2.8;
 const LEG_PROFIT = { even: PAIR_LEG_PROFIT, odd: PAIR_LEG_PROFIT, over4: PAIR_LEG_PROFIT, under5: PAIR_LEG_PROFIT, rise: PAIR_LEG_PROFIT, fall: PAIR_LEG_PROFIT, only_up: ONLY_RUN_PROFIT, only_down: ONLY_RUN_PROFIT };
-const THIRD = {
-    momentum: { bullish: { key: 'only_up', type: 'RUNHIGH', label: 'Only Ups' }, bearish: { key: 'only_down', type: 'RUNLOW', label: 'Only Downs' } },
-    drift: { bullish: { key: 'rise', type: 'CALL', label: 'Rise' }, bearish: { key: 'fall', type: 'PUT', label: 'Fall' } },
-};
 
-/** The basket for a base + chart direction + regime: its three contracts (keys and types), their stake shares and the setup number. null = no basket. */
-export function basketFor(pair_key, direction, momentum) {
+/** The basket for a base key: its two contracts (keys and types), their stake shares and the setup number. null = not a basket. */
+export function basketFor(pair_key) {
+    if (pair_key === BASKET_ONLY_KEY) {
+        return { number: 5, key: pair_key, kind: 'directional', label: 'Only Ups + Only Downs', keys: ['only_up', 'only_down'], types: ['RUNHIGH', 'RUNLOW'], shares: BASKET_SHARES, profits: [ONLY_RUN_PROFIT, ONLY_RUN_PROFIT] };
+    }
     const index = BASKET_BASE_KEYS.indexOf(pair_key);
-    if (index < 0 || (direction !== 'bullish' && direction !== 'bearish')) return null;
+    if (index < 0) return null;
     const pp = PAIR_PATTERNS.find(x => x.key === pair_key);
-    const regime = momentum ? 'momentum' : 'drift';
-    const third = THIRD[regime][direction];
-    const shares = momentum ? BASKET_MOMENTUM_SHARES : BASKET_DRIFT_SHARES;
-    const keys = [...pp.keys, third.key];
-    return {
-        number: index * 4 + 1 + (momentum ? 0 : 2) + (direction === 'bullish' ? 0 : 1),
-        direction,
-        regime,
-        keys,
-        types: [...pp.types, third.type],
-        third,
-        shares,
-        profits: keys.map(k => LEG_PROFIT[k]),
-    };
+    return { number: index + 1, key: pair_key, kind: 'digit', label: pp.label, keys: [...pp.keys], types: [...pp.types], shares: BASKET_SHARES, profits: pp.keys.map(k => LEG_PROFIT[k]) };
 }
 
 /** How many ticks in a row, ending at each tick, are true: out[i] is the run that ends at tick i. */
@@ -270,15 +258,12 @@ const runEndingAt = flag => {
 };
 
 /**
- * Replays the basket the way the AI buys it: every time the pair pattern first reaches `min_run` ticks (tick i), look at what the chart said AT THAT
- * TICK (trend from the prices up to i only, momentum from the rise / fall run ending at i), build that tick's basket, settle all three contracts on
- * their own exit ticks and add up the net result per 1.00 staked in total (stakes split by the basket's shares: a win pays share x profit, a loss
- * costs the share). Ticks with no chart direction are skipped, the AI does not trade them either. `trendAt(i)` can be replaced (tests).
+ * Replays the digit basket the way the AI buys it: every time the pair pattern first reaches `min_run` ticks (tick i), buy its two contracts, settle
+ * both on their own exit ticks and add up the net result per 1.00 staked in total (half on each leg: a win pays 0.5 x profit, a loss costs 0.5).
+ * Reported only; it never decides an entry.
  */
-export function replayBasket(pp, flag, prices, flags, min_run, decimals = 2, trendAt = null) {
-    const trend_of = trendAt ?? (i => detectTrend(prices.slice(Math.max(0, i + 1 - TREND_WINDOW), i + 1)));
-    const rises = runEndingAt(flags.rise);
-    const falls = runEndingAt(flags.fall);
+export function replayBasket(pp, flag, prices, flags, min_run, decimals = 2) {
+    const basket = basketFor(pp.key);
     let len = 0;
     let n = 0;
     let net = 0;
@@ -286,10 +271,6 @@ export function replayBasket(pp, flag, prices, flags, min_run, decimals = 2, tre
     for (let i = 0; i < flag.length; i++) {
         len = flag[i] ? len + 1 : 0;
         if (len !== min_run) continue;
-        const direction = trend_of(i);
-        if (direction !== 'bullish' && direction !== 'bearish') continue;
-        const momentum = (direction === 'bullish' ? rises[i] : falls[i]) >= MOMENTUM_TICKS;
-        const basket = basketFor(pp.key, direction, momentum);
         const results = basket.keys.map(k => settleAt(k, prices, i, decimals));
         if (results.some(r => r === null)) continue;
         net += results.reduce((sum, won, j) => sum + basket.shares[j] * (won ? basket.profits[j] : -1), 0);
@@ -305,14 +286,13 @@ export function replayBasket(pp, flag, prices, flags, min_run, decimals = 2, tre
  * @param {number} [total_ticks] how many ticks this symbol has ever shown (so a run's id keeps counting as the window slides)
  */
 /**
- * THE DIRECTION OF THE BASKET'S THIRD CONTRACT. Judged only from live data: the confirmed 1-tick trend (swings over the last 60 ticks) and the
+ * THE MARKET DIRECTION (it qualifies the Only Ups + Only Downs basket; digit baskets do not use it). Judged only from live data: the confirmed 1-tick trend (swings over the last 60 ticks) and the
  * last FIVE NON-FLAT price movements (flat ticks are ignored). Nothing is invented: with no direction there is no third contract and no basket.
- *   strong bullish  : trend bullish AND the last 3 non-flat moves all UP AND at least 4 of the last 5 UP      -> Only Ups   (momentum)
- *   strong bearish  : the mirror image                                                                       -> Only Downs (momentum)
- *   moderate bullish: trend bullish AND at least 3 of the last 5 UP AND not strong AND the last 2 moves are not both DOWN -> Rise (drift)
- *   moderate bearish: the mirror image                                                                       -> Fall (drift)
- *   none            : no confirmed trend, a trend that conflicts with the moves, or fewer than 5 non-flat moves. NOT Rise, NOT bullish, NOT the last tick.
- * Strong wins over moderate. A bullish reading can never pick a bearish contract and the other way round (one trend decides the side).
+ *   strong bullish  : trend bullish AND the last 3 non-flat moves all UP AND at least 4 of the last 5 UP      -> qualifies Only Ups + Only Downs
+ *   strong bearish  : the mirror image                                                                       -> qualifies Only Ups + Only Downs
+ *   moderate        : a trend backed by 3 of the last 5 moves (no basket: Rise / Fall are not traded)
+ *   none            : no confirmed trend, a trend that conflicts with the moves, or fewer than 5 non-flat moves. No directional basket.
+ * Strong wins over moderate.
  */
 export const DIRECTION_MOVES = 5;
 export function classifyDirection(trend, prices) {
@@ -344,14 +324,30 @@ const trailingRun = arr => {
     return k;
 };
 
-export function computeRunBias(prices, decimals = 2, total_ticks = prices.length) {
+/**
+ * ONE AUTHORITATIVE PRECISION SOURCE: the pip size Deriv reports for the market (marketFeed.getPipSize). The decimals the prices actually print are
+ * only a cross-check. Digit-based entries need BOTH: a pip size that Deriv confirmed AND prices that print exactly that many decimals. Unknown or
+ * inconsistent precision = digit entries are blocked (the digits would be guessed), never guessed. The prices of a window of 60+ ticks always show
+ * the full precision at least once (the chance that none does is 0.1^60).
+ */
+export function checkPrecision(reported, seen, confirmed = true) {
+    if (!Number.isInteger(reported) || reported < 0 || reported > 8) return { ok: false, reported: null, seen, reason: 'the market precision (pip size) is unknown' };
+    if (confirmed === false) return { ok: false, reported, seen, reason: `the market precision (${reported} decimals) is only a fallback, Deriv has not confirmed it yet` };
+    if (seen !== reported) return { ok: false, reported, seen, reason: `inconsistent precision: Deriv says ${reported} decimals but the prices print ${seen}` };
+    return { ok: true, reported, seen, reason: `${reported} decimals confirmed by Deriv and by the prices` };
+}
+
+export function computeRunBias(prices, decimals = 2, total_ticks = prices.length, pip_confirmed = true) {
     const tail = prices.slice(-RUN_WINDOW);
     const n = tail.length;
     if (n < MIN_RUN_SAMPLE) return { n, min_run: MIN_RUN, rows: [], pairs: [] };
     // This market's own precision, read from its prices (the reported pip size is only a fallback, see inferDecimals).
     const seen_dp = inferDecimals(tail);
     const reported_dp = decimals;
-    decimals = seen_dp > 0 && seen_dp <= 8 ? seen_dp : Number.isInteger(decimals) ? decimals : 2;
+    const precision = checkPrecision(reported_dp, seen_dp, pip_confirmed);
+    // The digits are read at the authoritative (reported) precision. When it is unknown the prices' own precision is used for display only:
+    // digit-based entries are blocked in that case (see computeRunSignals).
+    decimals = Number.isInteger(reported_dp) && reported_dp >= 0 && reported_dp <= 8 ? reported_dp : seen_dp > 0 && seen_dp <= 8 ? seen_dp : 2;
     const flags = favourFlags(tail, decimals);
     const first_tick_of_window = total_ticks - n; // index (since the symbol started ticking) of tail[0]
     const rows = RUN_CONTRACTS.map(c => {
@@ -421,7 +417,7 @@ export function computeRunBias(prices, decimals = 2, total_ticks = prices.length
     const digits = digitFrequency(tail.map(price => lastDigit(price, decimals)));
     const trend = detectTrend(tail.slice(-TREND_WINDOW));
     const direction_info = classifyDirection(trend, tail);
-    return { n, min_run: MIN_RUN, decimals, reported_decimals: reported_dp, trend, direction_info, direction: direction_info.direction, rise_run: trailingRun(flags.rise), fall_run: trailingRun(flags.fall), digits, rows, pairs };
+    return { n, min_run: MIN_RUN, decimals, reported_decimals: reported_dp, precision, trend, direction_info, direction: direction_info.direction, rise_run: trailingRun(flags.rise), fall_run: trailingRun(flags.fall), digits, rows, pairs };
 }
 
 /**
@@ -432,7 +428,7 @@ export function computeRunBias(prices, decimals = 2, total_ticks = prices.length
 export function buildAudit(scan, symbol, o) {
     const d = scan.digits;
     const keys = ['even', 'odd', 'over4', 'under5'];
-    const setup_info = o.setup ? basketFor(o.pp.key, o.info.direction, o.info.momentum) : null;
+    const setup_info = o.setup ? basketFor(o.base_key) : null;
     return {
         ts: Date.now(),
         symbol,
@@ -450,14 +446,16 @@ export function buildAudit(scan, symbol, o) {
         two_tick: 'see the two-tick table (pairScan.js): 500-tick buffer, 498 windows; a different sample from the 300-tick window above',
         trigger: o.trigger,
         path: o.path,
-        base: o.pp.key,
+        base: o.base_key,
         base_reason: o.base_reason,
+        kind: setup_info ? setup_info.kind : null,
+        selection: o.selection ?? '',
+        precision: scan.precision ? scan.precision.reason : 'not checked',
         trend: scan.trend,
         last5_moves: o.info.moves,
         direction_class: o.info.klass,
         direction_reason: o.info.reason,
-        third: setup_info ? setup_info.third.type : null,
-        regime: setup_info ? setup_info.regime : null,
+        legs: setup_info ? setup_info.types : [],
         setup: o.setup ?? null,
         shares_stake: setup_info ? setup_info.shares : null,
     };
@@ -470,10 +468,16 @@ export function buildAudit(scan, symbol, o) {
  */
 export function computeRunSignals(scan, symbol) {
     if (!scan || !scan.rows.length) return [];
-    const info = scan.direction_info ?? classifyDirection(scan.trend, []); // live direction of the third contract (see classifyDirection)
+    const info = scan.direction_info ?? classifyDirection(scan.trend, []); // live market direction (qualifies the Only Ups + Only Downs basket)
+    const precision_ok = scan.precision ? scan.precision.ok : true; // unknown / inconsistent precision blocks every digit-based entry
+    const precision_why = scan.precision ? scan.precision.reason : '';
+    const DIGIT_KEYS = ['even', 'odd', 'over4', 'under5'];
+    const ranked = precision_ok ? rankedBase(scan.digits) : null; // the digit basket the ranked digits select (null = none qualifies)
+    const ranked_ok = Boolean(ranked && ranked.qualifies);
+    const ranked_reject = !precision_ok ? `digit entries blocked: ${precision_why}` : !ranked ? 'no digit statistics yet' : ranked.qualifies ? '' : `no digit basket: ${ranked.reason} (at least 2 of the 3 most frequent digits must agree)`;
     const entries = [];
     const extras = [];
-    const singles = []; // digit-contract entries (fast rule) that can start a basket on their own
+    const singles = []; // 2-tick runs of a digit contract: any of them can start the digit basket the ranked digits selected
     for (const row of scan.rows) {
         const def = RUN_CONTRACTS.find(c => c.key === row.key);
         // Confluence: EVERY analysed run length of this contract (2 AND 3 ticks for Even/Odd and Over 4/Under 5) favours it at once.
@@ -496,7 +500,7 @@ export function computeRunSignals(scan, symbol) {
             // FAST rule: the run is on at 2 ticks AND the digit frequency favours the contract (2 of the 4 key digits: 1st, 2nd, 3rd most and the
             // least frequent). No wait for the 3-tick level, the run bias or the replayed hit rate: those slowed the AI down. The 3-tick level is
             // still reported, but only the 2-tick level fires, so one run is never bought twice.
-            const entry = fast ? fresh && dc.favoured && level.min_run === MIN_RUN : fresh && trend_ok && hit_ok && level.bias >= 50 + MIN_ENTRY_BIAS_EDGE;
+            const entry = (fast ? fresh && dc.favoured && level.min_run === MIN_RUN : fresh && trend_ok && hit_ok && level.bias >= 50 + MIN_ENTRY_BIAS_EDGE) && (precision_ok || !DIGIT_KEYS.includes(row.key));
             const signal = {
                 family: 'run_bias',
                 strategy: 'run_bias',
@@ -515,7 +519,7 @@ export function computeRunSignals(scan, symbol) {
                 basis: `Run bias: ${row.label} had ${level.runs} runs of ${level.min_run}+ ticks on ${symbol} over the last ${scan.n} ticks (bias ${level.bias}%, run now ${row.current}). Replayed entry and exit ticks after the same pattern: ${level.wins}/${level.outcomes} won${level.hit === null ? '' : ` (${level.hit}%)`}.${dc ? ` Digit frequency: ${dc.support}/4 key digits (${scan.digits.key_digits.join(',')}) support it, ${dc.share}% of ticks ended on its digits${dc.favoured ? `, strength ${dc.strength}%` : ', not in its favour'}.` : ''}`,
             };
             (entry ? entries : extras).push(signal);
-            if (entry && fast && dc?.favoured) singles.push({ row, level, dc, signal });
+            if (fresh && fast && level.min_run === MIN_RUN && DIGIT_KEYS.includes(row.key)) singles.push({ row, level, dc, signal });
         }
     }
     // Pair signals: the sequence favours two contracts at once, so both are bought together.
@@ -533,40 +537,29 @@ export function computeRunSignals(scan, symbol) {
             const trend_ok = !pp.trend || scan.trend === pp.trend; // Rise + Odd needs higher highs, Fall + Even lower lows on the 1-tick chart
             // Every digit leg of the pair needs the digit frequency in its favour. Rise + Odd / Fall + Even also keep their 1-tick trend.
             const freq_ok = !fast || leg_freq.every(c => c.favoured);
-            const entry = fast ? fresh && trend_ok && freq_ok && level.min_run === MIN_RUN : fresh && net_ok && trend_ok && level.bias >= 50 + MIN_ENTRY_BIAS_EDGE;
-            // BASKET ENTRY: the pair entry above (fast rule: 2 consecutive ticks + the digit frequency) AND a chart direction, which picks the third
-            // contract exactly as the AI does. The third contract's own run bias and the replayed basket result are still reported, but they no
-            // longer hold the basket back (with the digit frequency off, the old rule needs both: third bias >= 55% and a basket not losing).
+            const entry = (fast ? fresh && trend_ok && freq_ok && level.min_run === MIN_RUN : fresh && net_ok && trend_ok && level.bias >= 50 + MIN_ENTRY_BIAS_EDGE) && precision_ok;
+            // DIGIT BASKET ENTRY: the pair's two digit legs are the basket the RANKED digits select (rankedBase), and the pair run is on at 2 ticks.
+            // The basket has exactly these two contracts. Nothing else gates it: no direction, no third contract, no replayed hit rate.
             let basket = null;
             if (BASKET_BASE_KEYS.includes(pp.key)) {
-                // The third contract comes ONLY from the live direction (classifyDirection): strong momentum = Only Ups / Only Downs, a moderate trend =
-                // Rise / Fall, anything else = NO DIRECTION and no basket (never a default Rise, never the last tick).
-                const momentum = info.momentum;
-                const direction = info.direction;
-                const setup = basketFor(pp.key, direction, momentum);
-                const third_row = setup ? scan.rows.find(r => r.key === setup.third.key) : null;
-                const third_bias = third_row ? third_row.levels[0].bias : null;
-                const third_ok = third_bias !== null && third_bias >= 50 + MIN_ENTRY_BIAS_EDGE;
+                const setup = ranked_ok && ranked.key === pp.key ? basketFor(pp.key) : null;
+                const reject = setup ? undefined : ranked_ok ? `the ranked digits select ${ranked.label}, not ${pp.label}` : ranked_reject;
                 const rb = level.basket ?? { outcomes: 0, avg_net: null };
-                const basket_replayed = rb.outcomes >= MIN_OUTCOME_SAMPLE && rb.avg_net !== null;
-                const basket_net_ok = !basket_replayed || rb.avg_net >= 0;
-                basket = { setup: setup ? setup.number : null, direction, regime: direction ? (momentum ? 'momentum' : 'drift') : null, direction_class: info.klass, reject: setup ? undefined : `NO DIRECTION: ${info.reason}`, third: setup ? setup.third.type : null, third_bias, outcomes: rb.outcomes, avg_net: rb.avg_net, entry: Boolean(entry && setup && (fast || (third_ok && basket_net_ok))) };
+                basket = { setup: setup ? setup.number : null, kind: 'digit', ranked_base: ranked ? ranked.key : null, reject, outcomes: rb.outcomes, avg_net: rb.avg_net, entry: Boolean(setup && fresh && level.min_run === MIN_RUN) };
             }
-            (entry ? entries : extras).push({
+            const basket_entry = Boolean(basket && basket.entry);
+            (entry || basket_entry ? entries : extras).push({
                 family: 'run_bias',
                 strategy: 'run_bias',
                 contract_type: pp.types[0], // the first leg; pair_types lists both
                 pair_types: pp.types,
                 pair_key: pp.key,
-                basket_entry: basket ? basket.entry : undefined, // true = the AI may buy the 3-contract basket on this signal
-                basket_setup: basket ? basket.setup : undefined, // 1-16: which of the 16 setups this signal is (the AI cross-checks it)
+                basket_entry: basket ? basket.entry : undefined, // true = the AI may buy the 2-contract basket on this signal
+                basket_setup: basket ? basket.setup : undefined, // 1-5: which of the 5 setups this signal is (the AI cross-checks it)
                 basket: basket ?? undefined,
                 trend: scan.trend, // the 1-tick chart trend (bullish / bearish / none)
-                cover_digit: basket && scan.digits ? scan.digits.least.digit : undefined, // the digit the optional Differs cover contract bets against (the least frequent one)
-                basket_direction: basket && basket.direction ? basket.direction : undefined, // the live direction of the third contract (strong/moderate trend); absent = NO DIRECTION
                 basket_reject: basket ? basket.reject : undefined,
-                momentum: info.momentum,
-                audit: entry && basket ? buildAudit(scan, symbol, { path: 'pair', trigger: pp.types[0], pp, info, setup: basket.setup, base_reason: leg_freq.length ? `both digit legs favoured: ${pp.keys.map(k => `${k} (support ${scan.digits.contracts[k].support}/4, share ${scan.digits.contracts[k].share}%)`).join(' + ')}` : 'pair' }) : undefined,
+                audit: basket_entry ? buildAudit(scan, symbol, { path: 'pair', trigger: pp.types[0], base_key: pp.key, info, setup: basket.setup, base_reason: ranked.reason, selection: `digit basket: ${ranked.reason}` }) : undefined,
                 duration_ticks: 1,
                 prediction: pp.types[0] === 'DIGITOVER' ? 4 : undefined,
                 label: pp.label,
@@ -577,59 +570,86 @@ export function computeRunSignals(scan, symbol) {
                 digit_freq: leg_freq.length ? { favoured: leg_freq.every(c => c.favoured), strength: Math.min(...leg_freq.map(c => c.strength)), legs: pp.keys.filter(k => scan.digits?.contracts?.[k]), key_digits: scan.digits.key_digits } : undefined,
                 entry,
                 confluence,
-                run_id: entry ? `${row.run_start}:${level.min_run}:pair` : undefined,
+                run_id: entry || basket_entry ? `${row.run_start}:${level.min_run}:pair` : undefined,
                 run: { current: row.current, runs: level.runs, ticks_in_runs: level.ticks_in_runs, longest: row.longest, bias: level.bias, min_run: level.min_run, outcomes: level.outcomes, avg_net: level.avg_net, pattern: row.pattern },
                 basis: `Pair: the last ${pp.cross ? 'ticks' : 'digits'} favour ${pp.label} at once (${pp.cross ? 'price move and digit together' : pp.digits.join(', ')}) on ${symbol}: bias ${level.bias}%, run now ${row.current}, replayed net ${level.avg_net ?? 'n/a'} per pair over ${level.outcomes} entries.`,
             });
         }
     }
-    // SINGLE-CONTRACT BASKET: ONE confirmed digit contract (2 ticks in a row + the digit frequency in its favour) is enough. The basket it belongs to is
-    // built around it: that contract, the favoured contract of the other digit class (Even/Odd <-> Over 4/Under 5) and the third contract
-    // (Only Ups/Downs or Rise/Fall) leaning the way the chart moves. The legs do not have to agree with each other. Skipped when a full pair
-    // basket is already on for this market (it buys the same ticks), and one per market per look: the strongest, then the most recent run.
-    if (SINGLE_BASKET_ON && singles.length && !entries.some(e => e.pair_key && e.basket_entry === true)) {
-        const base = preferredBase(scan.digits); // the base the live favoured contracts select
+    // SINGLE-CONTRACT DIGIT BASKET: ONE leg of the basket the RANKED digits selected has a 2-tick run. The basket is those two contracts (the ranked
+    // base), nothing else. Skipped when a full pair basket is already on for this market (it buys the same ticks); one per market per look.
+    if (SINGLE_BASKET_ON && singles.length && ranked_ok && !entries.some(e => e.pair_key && e.basket_entry === true)) {
         const candidates = [];
         for (const { row, level, dc, signal } of singles) {
-            if (!base) continue;
-            const pp = PAIR_PATTERNS.find(x => BASKET_BASE_KEYS.includes(x.key) && x.key === base.key && x.keys.includes(row.key)); // X must belong to the selected base
+            const pp = PAIR_PATTERNS.find(x => x.key === ranked.key && x.keys.includes(row.key)); // the trigger must be one of the selected basket's two contracts
             if (!pp) continue;
-            const setup = basketFor(pp.key, info.direction, info.momentum);
+            const setup = basketFor(pp.key);
             candidates.push({
                 family: 'run_bias',
                 strategy: 'run_bias',
                 contract_type: pp.types[0],
                 pair_types: pp.types,
                 pair_key: pp.key,
-                single_basket: true, // started by ONE confirmed contract (below), not by a full digit pair
+                single_basket: true, // started by ONE leg's run, not by a full digit pair
                 trigger_contract: row.contract_type,
-                basket_entry: Boolean(setup),
-                basket_setup: setup ? setup.number : null,
-                basket_reject: setup ? undefined : `NO DIRECTION: ${info.reason}`,
-                basket: { setup: setup ? setup.number : null, direction: info.direction, regime: info.direction ? (info.momentum ? 'momentum' : 'drift') : null, direction_class: info.klass, reject: setup ? undefined : `NO DIRECTION: ${info.reason}`, third: setup ? setup.third.type : null, third_bias: null, outcomes: 0, avg_net: null, entry: Boolean(setup) },
+                basket_entry: true,
+                basket_setup: setup.number,
+                basket: { setup: setup.number, kind: 'digit', ranked_base: ranked.key, reject: undefined, outcomes: 0, avg_net: null, entry: true },
                 trend: scan.trend,
-                cover_digit: scan.digits.least.digit,
-                basket_direction: info.direction ?? undefined,
-                momentum: info.momentum,
                 duration_ticks: 1,
                 prediction: pp.types[0] === 'DIGITOVER' ? 4 : undefined,
                 label: pp.label,
-                confidence: signal.confidence,
+                confidence: Math.max(signal.confidence, ranked.matches === 3 ? 60 : 40),
                 digit_freq: { favoured: dc.favoured, strength: dc.strength, legs: pp.keys, key_digits: scan.digits.key_digits },
                 entry: true,
                 confluence: signal.confluence,
                 run_id: `${row.run_start}:${level.min_run}:single`,
                 run: signal.run,
-                audit: buildAudit(scan, symbol, { path: 'single', trigger: row.contract_type, pp, info, setup: setup ? setup.number : null, base_reason: base.reason }),
-                basis: `Single-contract basket: ${row.label} is confirmed on ${symbol} (2 ticks in a row, ${dc.support}/4 key digits support it); the AI buys the basket it belongs to: ${pp.label} + ${setup ? setup.third.label : 'NO DIRECTION (' + info.reason + ')'}.`,
+                audit: buildAudit(scan, symbol, { path: 'single', trigger: row.contract_type, base_key: pp.key, info, setup: setup.number, base_reason: ranked.reason, selection: `digit basket: ${ranked.reason}` }),
+                basis: `Digit basket: ${ranked.reason}; ${row.label} has 2 ticks in a row on ${symbol}. The AI buys exactly two contracts: ${pp.label}.`,
                 _start: row.run_start,
             });
         }
         if (candidates.length) {
-            // A buyable basket first; then the strongest; then the most recent run. One per market per look.
-            candidates.sort((a, b) => Number(b.basket_entry) - Number(a.basket_entry) || b.confidence - a.confidence || b._start - a._start);
+            // The strongest first, then the most recent run. One per market per look.
+            candidates.sort((a, b) => b.confidence - a.confidence || b._start - a._start);
             const { _start, ...best } = candidates[0];
-            if (best.basket_entry || !entries.some(e => e.pair_key)) entries.push(best);
+            entries.push(best);
+        }
+    }
+    // DIRECTIONAL BASKET: Only Ups + Only Downs. Considered ONLY when no digit basket was selected on this market (one basket type per signal, never
+    // mixed). It needs strong momentum on the chart (classifyDirection: a confirmed trend, the last 3 non-flat moves with it, 4 of the last 5) and a
+    // fresh run of that many ticks, so a run is bought once. The AI still has to see live proposals that pay a net profit when one leg wins.
+    if (!entries.some(e => e.basket_entry === true)) {
+        const strong = info.klass.startsWith('strong_');
+        const run_row = strong ? scan.rows.find(r => r.key === (info.direction === 'bullish' ? 'only_up' : 'only_down')) : null;
+        const fresh_run = Boolean(run_row) && run_row.current >= MOMENTUM_TICKS && run_row.current <= MOMENTUM_TICKS + FRESH_SLACK;
+        if (strong && fresh_run) {
+            const setup = basketFor(BASKET_ONLY_KEY);
+            const agree = info.direction === 'bullish' ? info.ups : info.downs;
+            const why = `${info.reason}; ${run_row.current} ${info.direction === 'bullish' ? 'up' : 'down'} ticks in a row`;
+            entries.push({
+                family: 'run_bias',
+                strategy: 'run_bias',
+                contract_type: setup.types[0],
+                pair_types: setup.types,
+                pair_key: BASKET_ONLY_KEY,
+                directional_basket: true,
+                trigger_contract: run_row.key === 'only_up' ? 'RUNHIGH' : 'RUNLOW',
+                basket_entry: true,
+                basket_setup: setup.number,
+                basket: { setup: setup.number, kind: 'directional', ranked_base: ranked ? ranked.key : null, reject: undefined, outcomes: 0, avg_net: null, entry: true },
+                trend: scan.trend,
+                duration_ticks: 2,
+                label: setup.label,
+                confidence: agree >= 5 ? 80 : 60,
+                entry: true,
+                confluence: false,
+                run_id: `${run_row.run_start}:${MOMENTUM_TICKS}:ud`,
+                run: { current: run_row.current, runs: 0, ticks_in_runs: 0, longest: run_row.longest, bias: 50, min_run: MOMENTUM_TICKS, pattern: run_row.pattern },
+                audit: buildAudit(scan, symbol, { path: 'directional', trigger: run_row.key === 'only_up' ? 'RUNHIGH' : 'RUNLOW', base_key: BASKET_ONLY_KEY, info, setup: setup.number, base_reason: why, selection: `directional basket: no digit basket qualified (${ranked_reject || (ranked ? 'no 2-tick run on a leg of ' + ranked.label : 'n/a')}); ${why}` }),
+                basis: `Only Ups + Only Downs on ${symbol}: ${why}. Bought only if both live proposals pay more than the total stake when one leg wins.`,
+            });
         }
     }
     entries.sort((a, b) => b.confidence - a.confidence);

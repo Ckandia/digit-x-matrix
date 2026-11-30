@@ -95,3 +95,41 @@ export function preferredBase(freq) {
     if (!parity || !size) return null;
     return { parity, size, key: `${parity}_${size}`, reason: `${parity} favoured (support ${c[parity].support}/4, share ${c[parity].share}%) + ${size} favoured (support ${c[size].support}/4, share ${c[size].share}%)` };
 }
+
+/**
+ * THE DIGIT BASKET, CHOSEN FROM THE RANKED DIGITS (not from independent support scores).
+ * The 1st, 2nd and 3rd most frequent digits are evaluated in rank order. Each one belongs to exactly one basket base (its parity + its size):
+ *   2, 4 -> Even + Under 5   6, 8 -> Even + Over 4   1, 3 -> Odd + Under 5   5, 7, 9 -> Odd + Over 4   (0 counts as even and under 5)
+ * The base that the most of those three digits qualify for wins; a tie goes to the base of the better-ranked digit. At least RANKED_MIN_MATCH of the
+ * three digits must agree on the same base, otherwise no digit basket qualifies and the AI waits (never a guess, never a random pick).
+ * Example: leading digits 2, 4, 6 -> 2 and 4 both qualify for Even + Under 5 (6 only for Even + Over 4) -> Even + Under 5.
+ * The existing digit frequency (support, share, strength) is untouched and is still reported next to this.
+ */
+export const RANKED_MIN_MATCH = 2;
+export const baseOfDigit = d => `${d % 2 === 0 ? 'even' : 'odd'}_${d > 4 ? 'over4' : 'under5'}`;
+const BASE_LABEL = { even_under5: 'Even + Under 5', odd_over4: 'Odd + Over 4', even_over4: 'Even + Over 4', odd_under5: 'Odd + Under 5' };
+export function rankedBase(freq) {
+    if (!freq || !Array.isArray(freq.ranked) || freq.ranked.length < 3) return null;
+    const top = freq.ranked.slice(0, 3);
+    const votes = {};
+    const best_rank = {};
+    top.forEach((d, i) => {
+        const key = baseOfDigit(d);
+        votes[key] = (votes[key] ?? 0) + 1;
+        if (best_rank[key] === undefined) best_rank[key] = i;
+    });
+    const key = Object.keys(votes).sort((a, b) => votes[b] - votes[a] || best_rank[a] - best_rank[b])[0];
+    const matched = top.filter(d => baseOfDigit(d) === key);
+    const [parity, size] = key.split('_');
+    return {
+        key,
+        label: BASE_LABEL[key],
+        parity,
+        size,
+        top,
+        matched,
+        matches: matched.length,
+        qualifies: matched.length >= RANKED_MIN_MATCH,
+        reason: `ranked digits ${top.join(', ')}: ${matched.join(' and ')} qualify for ${BASE_LABEL[key]} (${matched.length} of 3)`,
+    };
+}
