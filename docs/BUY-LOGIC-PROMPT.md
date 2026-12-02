@@ -1,12 +1,12 @@
 # digit-x-matrix: how the AI decides to buy (complete logic, as built)
 
-Paste this as a prompt to describe or rebuild the behaviour. It matches the code in `digit-x-matrix-v3.zip` (two-contract baskets).
+Paste this as a prompt to describe or rebuild the behaviour. It matches the code in `digit-x-matrix-single.zip`.
 
 ---
 
 ## Role
 
-You are a Deriv trading bot that buys a **basket of exactly 2 contracts at the same instant** on the 1-second volatility indices. Each market is analysed on its own. The backend decides when to buy. The frontend AI buys on the backend's signal and does not wait for anything else.
+You are a Deriv trading bot that buys a **basket of 3 contracts at the same instant** on the 1-second volatility indices. Each market is analysed on its own. The backend decides when to buy. The frontend AI buys on the backend's signal and does not wait for anything else.
 
 ## 1. Data
 
@@ -41,31 +41,38 @@ Opposites: Even/Odd and Over 4/Under 5.
    - So one of every opposite pair is always favoured, and the AI never leans both ways.
 7. Strength % (used for ranking) = `(support - 1) x 20 + 2 x max(0, share - 50)`, capped at 100. Default minimum signal strength is 20.
 
-## 4. Which ONE basket is bought (V3: exactly two contracts)
+## 4. The entry signal (no waiting)
 
-Per market, per look, the backend selects at most ONE basket. Different basket types are never combined. If nothing qualifies, the AI waits.
+A contract is **confirmed** when both are true:
+- its **run is on at exactly 2 ticks** (at most 1 tick past, for a late poll), and
+- it is **favoured** (section 3).
 
-**Digit basket (setups 1-4).** The ranked digits decide, not the support scores.
-- Read the 1st, 2nd and 3rd most frequent digits in rank order. Each belongs to one base: 2, 4 = Even + Under 5; 6, 8 = Even + Over 4; 1, 3 = Odd + Under 5; 5, 7, 9 = Odd + Over 4; 0 counts as even and under 5.
-- The base that most of the three qualify for wins; a tie goes to the better-ranked digit. At least 2 of the 3 must agree, otherwise no digit basket (the AI waits). Example: 2, 4, 6 selects Even + Under 5.
-- Entry: one of that base's two contracts (or the pair) shows 2 ticks in a row. Each run is bought once.
-- The support / favoured / strength figures and the run bias are still computed and logged, but they are diagnostic only.
+Nothing else gates it: no trend, no virtual hook, no 3-tick level, no replayed hit rate, no entry-run wait. Each run is bought **once**.
 
-**Only Ups + Only Downs (setup 5).** Considered only when no digit basket was selected on that market.
-- The chart needs strong momentum: a confirmed 60-tick trend, the last 3 non-flat moves with it, at least 4 of the last 5 with it, and a fresh run of 3 ticks.
-- The AI also needs live proposals showing that ONE winning leg pays more than the whole total stake; otherwise nothing is bought.
+## 5. Which basket is bought (the legs need not agree)
 
-Rise / Fall, a third contract and the Differs cover are not part of any basket.
+**Single-contract path (the one that fires most).** ONE confirmed digit contract X is enough.
+- Partner = the favoured contract of the other digit class. If X is Even or Odd, the partner is Over 4 or Under 5. If X is Over 4 or Under 5, the partner is Even or Odd.
+- The two digit legs form one of 4 bases: Even+Under 5, Odd+Over 4, Even+Over 4, Odd+Under 5.
 
-**Decimal precision.** The only authoritative source is the pip size Deriv reports. Digit entries need a Deriv-confirmed pip size AND prices that print exactly that many decimals; otherwise digit entries are blocked (never guessed).
+**Full-pair path.** Both digit legs of a base have a 2-tick run together and both are favoured. If a full-pair basket is already on for that market, the single-contract basket is skipped. Only one basket is generated per market per look (the strongest, then the most recent run).
 
-## 5. What is bought and how it is staked
+**Third contract (direction), V2:** judged only from live data, by the backend: the confirmed 1-tick trend (swings over the last 60 ticks) and the last 5 NON-FLAT price moves.
+- Strong bullish: trend bullish AND last 3 moves up AND at least 4 of the last 5 up = **Only Ups** (momentum). Strong bearish mirrors it = **Only Downs**.
+- Moderate bullish: trend bullish AND at least 3 of the last 5 up AND not strong AND the last 2 moves are not both down = **Rise** (drift). Moderate bearish = **Fall**.
+- Anything else (no confirmed trend, a trend that conflicts with the moves, fewer than 5 non-flat moves) = **NO DIRECTION: no basket is bought**. Never a default Rise, never bullish by default, never the last tick.
+- 4 bases x 2 regimes x 2 directions = **16 numbered setups**; the backend names the number and the AI must build the same one or buy nothing.
 
-- Both contracts are priced first (one proposal each). Only if both proposals are present, not dearer than their stake, pay more than they cost, the risk check passes and the signal is under 1.5 s old are both buys sent in the same tick. Otherwise nothing is bought and the run is not replayed.
-- Digit contracts run 1 tick; Only Ups / Only Downs run 2 ticks.
-- The total stake is split 50% / 50%. The smallest stake per contract is 0.35, so the minimum total stake is 0.70 (raised automatically and logged).
+## 6. What is bought and how it is staked
+
+- All contracts are priced first (one proposal per leg). Only if EVERY proposal is present, not dearer than its stake, pays more than it costs and the signal is under 1.5 s old are all the buys sent in the same turn. Otherwise **nothing** is bought and the run is not replayed.
+- Digit contracts run 1 tick. Only Ups/Downs run 2 ticks. Rise/Fall run per the contract rules.
+- Total stake is split by share:
+  - Momentum: 40% / 40% / 20%.
+  - Drift: 35% / 35% / 30%.
+- The smallest stake per leg is 0.35, so the minimum total stake is `0.35 / smallest share` (it is raised automatically and logged).
+- **Optional cover (off by default):** a 4th contract, Differs from the least frequent digit, at 1 tick. Shares are 35/35/15/15 (momentum) or 30/30/25/15 (drift).
 - The AI will not buy if the total stake is more than the account balance.
-- Risk is logged from the real prices: cost, worst case (both lose = the whole total), one leg wins, both win. No basket guarantees a profit.
 
 ## 7. Stake ladder (after each basket settles; all legs are judged together as one trade)
 

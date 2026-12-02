@@ -84,15 +84,16 @@ export type TDigitSignal = {
     pair_types?: string[];
     /** run_bias pair signals: which of the five pairs this is (even_under5, odd_over4, rise_odd, fall_even). */
     pair_key?: string;
-    /** Basket bases only: the backend selected this two-contract basket (a digit pair chosen from the ranked digits, or Only Ups + Only Downs) and it may be bought. */
+    /** Basket bases only: the backend judged the whole 3-contract basket (digit pair + third contract + replayed basket result) and it may be bought. */
     basket_entry?: boolean;
-    /** Basket bases only: which of the 5 setups this signal is (1-4 digit baskets, 5 Only Ups + Only Downs; null = rejected). The AI checks it against its own table. */
+    /** Basket bases only: which of the 16 setups this signal is (null = no chart direction). The AI checks it against its own table. */
     basket_setup?: number | null;
-    /** Not used by the two-contract baskets (kept so older signals still type-check). */
+    /** Rise / Only Ups need a bullish chart, Fall / Only Downs a bearish one; basket signals carry the chart direction here. */
     momentum?: boolean;
     trend?: string;
-    /** Not used by the two-contract baskets (kept so older signals still type-check). */
+    /** Basket bases only: the direction the third contract leans: the confirmed trend, else the way the last tick moved. No confirmed trend is needed to buy. */
     basket_direction?: string;
+    /** Basket bases only: the least frequent digit of the window. The optional Differs cover leg bets that this digit does NOT come next. */
     cover_digit?: number;
     /** run_bias family only: every analysed run length of this contract (2 AND 3 ticks for the digit contracts) favours it at once. */
     confluence?: boolean;

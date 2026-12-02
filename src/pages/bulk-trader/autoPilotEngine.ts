@@ -102,16 +102,20 @@ export type TAutoPilotConfig = {
      */
     min_confidence?: number;
     /**
-     * 2-CONTRACT BASKET (default on). Every backend basket signal buys exactly TWO contracts in the same tick: a digit pair chosen from the ranked
-     * digits, or Only Ups + Only Downs (see basketSetup). The stake is split 50/50 of the TOTAL stake
-     * (`stake` = the total of the 2). Martingale: both lose = total x martingale_multiplier (1.5); some win but the net is negative = the same
-     * total; net >= 0 = back to the base total. Takes over from pairs_only and the single-contract families while on.
+     * TWO-CONTRACT BASKET (default on). A basket is EXACTLY TWO contracts bought in the same tick (Promise.all), the total stake split 50/50, see
+     * basketSetup. The AI weighs the digit basket the ranked digits selected, Only Ups + Only Downs and Rise + Fall with the real proposal prices and
+     * buys at most ONE of them, or waits. `stake` = the total of the two. Martingale (UNCHANGED): both lose = total x martingale_multiplier (1.5);
+     * one pays but the net is negative = the same total; net >= 0 = back to the base total. Takes over from pairs_only and the single-contract families.
      */
     basket_mode?: boolean;
-    /** Which bases the basket may fire on (keys of BASKET_BASES). Undefined = all four. */
+    /** Which baskets may be bought (keys of BASKET_BASES: the four digit baskets, only_ups_downs, rise_fall). Undefined = all six. */
     basket_keys?: string[];
-    /** No longer used: a basket is exactly two contracts, so the Differs cover leg is not added. Kept only so saved settings still load. */
+    /** Ignored since a basket has exactly two contracts (it used to add a 4th Differs contract). Kept so saved settings still load. */
     basket_cover?: boolean;
+    /** A basket qualifies only when its expected result, measured on this market and priced with the real proposal payouts, is at least this fraction of the stake (default 0). */
+    basket_min_ev?: number;
+    /** A basket is turned down when both of its contracts lost together more often than this on this market (default 0.6). */
+    basket_max_sweep?: number;
     /**
      * Recover on the SAME market and the SAME pair/contract after a loss (default on in the presets). Without it the AI prefers the market
      * traded least recently, so after a loss it moved to another market and another contract. It may switch only when one of the two
@@ -137,47 +141,68 @@ export const ALL_PAIR_KEYS = TRADE_PAIRS.map(p => p.key);
 const pairKeyOf = (sig: { pair_key?: string; contract_type: string }): string | null =>
     sig.pair_key ?? (sig.contract_type === 'RUNHIGH' || sig.contract_type === 'RUNLOW' ? 'only_ups_downs' : null);
 // ---------------------------------------------------------------------------------------------------------------------
-// The 2-contract basket: exactly two contracts, one basket type per signal (never mixed), bought in the same tick, half of the total stake on each.
-//   Digit baskets (the backend picks the base from the RANKED digits; blind spot = the digits where both legs lose):
-//     1 Even + Under 5 (5,7,9)   2 Odd + Over 4 (0,2,4)   3 Even + Over 4 (1,3)   4 Odd + Under 5 (6,8)
-//   Directional basket: 5 Only Ups + Only Downs (2 ticks), only when the chart has strong momentum AND the live proposals pay a net profit when one leg wins.
-//   Rise / Fall, a third contract and the Differs cover are not part of any basket.
+// The two-contract basket: EXACTLY TWO contracts bought in the same tick, the total stake split 50/50. There is no third contract.
+//   Digit baskets, the combination chosen by the RANKED digits (backend preferredBase: the 1st, 2nd and 3rd most frequent digit, in order):
+//     1 Even + Under 5 (blind spot 5,7,9)   2 Odd + Over 4 (0,2,4)   3 Even + Over 4 (1,3)   4 Odd + Under 5 (6,8)
+//   Directional baskets, offered as CANDIDATES; the AI buys at most ONE basket, whichever prices best, or none:
+//     5 Only Ups + Only Downs (2 ticks each)   6 Rise + Fall (1 tick each)
 // ---------------------------------------------------------------------------------------------------------------------
-export const BASKET_BASES: { key: string; label: string; types: [string, string]; blind: string; first: number }[] = [
-    { key: 'even_under5', label: 'Even + Under 5', types: ['DIGITEVEN', 'DIGITUNDER'], blind: '5, 7, 9', first: 1 },
-    { key: 'odd_over4', label: 'Odd + Over 4', types: ['DIGITODD', 'DIGITOVER'], blind: '0, 2, 4', first: 2 },
-    { key: 'even_over4', label: 'Even + Over 4', types: ['DIGITEVEN', 'DIGITOVER'], blind: '1, 3', first: 3 },
-    { key: 'odd_under5', label: 'Odd + Under 5', types: ['DIGITODD', 'DIGITUNDER'], blind: '6, 8', first: 4 },
-    { key: 'only_ud', label: 'Only Ups + Only Downs', types: ['RUNHIGH', 'RUNLOW'], blind: 'a flat, reversed or mixed tick (both legs lose)', first: 5 },
+// `first` is the setup number (1-6) the backend names in `basket_setup`.
+export const BASKET_BASES: { key: string; label: string; types: [string, string]; blind: string; first: number; kind: 'digit' | 'directional' }[] = [
+    { key: 'even_under5', label: 'Even + Under 5', types: ['DIGITEVEN', 'DIGITUNDER'], blind: '5, 7, 9', first: 1, kind: 'digit' },
+    { key: 'odd_over4', label: 'Odd + Over 4', types: ['DIGITODD', 'DIGITOVER'], blind: '0, 2, 4', first: 2, kind: 'digit' },
+    { key: 'even_over4', label: 'Even + Over 4', types: ['DIGITEVEN', 'DIGITOVER'], blind: '1, 3', first: 3, kind: 'digit' },
+    { key: 'odd_under5', label: 'Odd + Under 5', types: ['DIGITODD', 'DIGITUNDER'], blind: '6, 8', first: 4, kind: 'digit' },
+    { key: 'only_ups_downs', label: 'Only Ups + Only Downs', types: ['RUNHIGH', 'RUNLOW'], blind: 'zig-zag or flat prices', first: 5, kind: 'directional' },
+    { key: 'rise_fall', label: 'Rise + Fall', types: ['CALL', 'PUT'], blind: 'a flat tick', first: 6, kind: 'directional' },
 ];
 export const ALL_BASKET_KEYS = BASKET_BASES.map(b => b.key);
-export const BASKET_SHARES = [0.5, 0.5]; // half of the total stake on each of the two contracts
+export const BASKET_SHARES = [0.5, 0.5]; // each of the two contracts takes half of the total stake
 export const MIN_LEG_STAKE = 0.35; // Deriv's smallest stake per contract
 /** The backend's record of why it sent a basket signal (see buildAudit in backend/src/runBias.js). */
 export type TBasketAudit = {
     ts: number; symbol: string; sample_size: number; counts: number[]; shares: number[]; ranked: number[]; key_digits: number[];
     support: Record<string, number>; favoured: string[]; strength: Record<string, number>; run_current: Record<string, number>; run_bias: Record<string, number | null>;
-    run_bias_sample: number; two_tick: string; trigger: string; path: string; base: string; base_reason: string; kind: string | null; selection: string; precision: string;
-    trend: string; last5_moves: string[]; direction_class: string; direction_reason: string; legs: string[]; setup: number | null; shares_stake: number[] | null;
+    run_bias_sample: number; two_tick: string; trigger: string; path: string; base: string; base_reason: string; trend: string; last5_moves: string[];
+    direction_class: string; direction_reason: string; third: string | null; regime: string | null; setup: number | null; shares_stake: number[] | null;
 };
-/** One signal, explained in three log lines: the market and digits, the bias and runs, the basket chosen and why. */
+/** One signal, explained in three log lines: the market and digits, the bias and runs, the trigger and the basket. */
 export const formatAudit = (a: TBasketAudit): string[] => {
     const per = (o: Record<string, unknown>) => Object.entries(o).map(([k, v]) => `${k} ${v}`).join(', ');
     return [
-        `Signal ${new Date(a.ts).toLocaleTimeString()} ${a.symbol}: last ${a.sample_size} ticks, digit counts 0-9 [${a.counts.join(' ')}], shares % [${a.shares.join(' ')}], ranked ${a.ranked.join('')}, key digits ${a.key_digits.join(',')}; precision: ${a.precision}.`,
-        `Bias (diagnostic only): support ${per(a.support)}; favoured ${a.favoured.join(' + ') || 'none'}; strength ${per(a.strength)}; run now ${per(a.run_current)}; run bias % ${per(a.run_bias)} (${a.run_bias_sample} ticks). Two-tick table: ${a.two_tick}.`,
-        `Chosen: ${a.kind ?? 'no'} basket ${a.base} (setup ${a.setup ?? 'none'}; ${a.legs.join(' + ')}; stake shares ${a.shares_stake ? a.shares_stake.map(x => Math.round(x * 100) + '%').join('/') : 'n/a'}). Why: ${a.selection}. Trigger ${a.trigger} via the ${a.path} path; trend ${a.trend}, last 5 non-flat moves ${a.last5_moves.join(' ') || 'n/a'}, ${a.direction_class} (${a.direction_reason}).`,
+        `Signal ${new Date(a.ts).toLocaleTimeString()} ${a.symbol}: last ${a.sample_size} ticks, digit counts 0-9 [${a.counts.join(' ')}], shares % [${a.shares.join(' ')}], ranked ${a.ranked.join('')}, key digits ${a.key_digits.join(',')}.`,
+        `Bias: support ${per(a.support)}; favoured ${a.favoured.join(' + ') || 'none'}; strength ${per(a.strength)}; run now ${per(a.run_current)}; run bias % ${per(a.run_bias)} (secondary, ${a.run_bias_sample} ticks). Two-tick table: ${a.two_tick}.`,
+        `Trigger ${a.trigger} via ${a.path === 'single' ? 'the single-leg trigger' : a.path === 'directional' ? 'the directional candidates' : 'the full-pair path'}; base ${a.base} (${a.base_reason}); trend ${a.trend}; two-contract basket, setup ${a.setup ?? 'none'}; stake shares ${a.shares_stake ? a.shares_stake.map(x => Math.round(x * 100) + '%').join('/') : 'n/a'}.`,
     ];
 };
-export type TBasketLeg = { type: string; label: string; ticks: number; share: number; digit?: number };
+export type TBasketLeg = { type: string; label: string; ticks: number; share: number };
 export type TBasketSetup = { number: number; base: string; kind: 'digit' | 'directional'; legs: TBasketLeg[]; blind: string };
-/** The basket for a base key: exactly two contracts, half of the total stake each. null = not a basket key. */
-export const basketSetup = (pair_key: string | undefined): TBasketSetup | null => {
+const BASKET_CONFLICTS: [string, string][] = [
+    ['DIGITEVEN', 'DIGITODD'],
+    ['DIGITOVER', 'DIGITUNDER'],
+    ['CALL', 'PUT'],
+    ['RUNHIGH', 'RUNLOW'],
+    ['CALL', 'RUNLOW'],
+    ['PUT', 'RUNHIGH'],
+];
+/** Contracts that cannot both win (Even + Odd, Rise + Fall ...). A DIGIT basket never holds them; the two directional baskets hold their own opposite pair on purpose. */
+export const basketHasConflict = (types: string[]): boolean => BASKET_CONFLICTS.some(([a, b]) => types.includes(a) && types.includes(b));
+const LEG_LABEL: Record<string, string> = { RUNHIGH: 'Only Ups', RUNLOW: 'Only Downs', CALL: 'Rise', PUT: 'Fall' };
+/**
+ * The basket for a key: exactly two legs, 50/50. Only Ups / Only Downs are bought on 2 ticks (they are analysed on 2 ticks), every other contract on 1.
+ * The extra parameters are the old direction / momentum / cover-digit of the removed third contract; they are accepted so older callers keep working
+ * and are ignored.
+ */
+export const basketSetup = (pair_key: string | undefined, _direction?: string, _momentum?: boolean, _cover_digit?: number): TBasketSetup | null => {
+    void _direction;
+    void _momentum;
+    void _cover_digit;
     const base = BASKET_BASES.find(b => b.key === pair_key);
     if (!base) return null;
-    const directional = base.key === 'only_ud';
-    const legs: TBasketLeg[] = base.types.map((type, i) => ({ type, label: OPPOSITE_LABEL[type] ?? type, ticks: directional ? 2 : 1, share: BASKET_SHARES[i] }));
-    return { number: base.first, base: base.label, kind: directional ? 'directional' : 'digit', legs, blind: base.blind };
+    const ticks = base.key === 'only_ups_downs' ? 2 : 1;
+    const legs: TBasketLeg[] = base.types.map((type, i) => ({ type, label: LEG_LABEL[type] ?? OPPOSITE_LABEL[type] ?? type, ticks, share: BASKET_SHARES[i] }));
+    if (base.kind === 'digit' && basketHasConflict(legs.map(l => l.type))) throw new Error(`Basket ${base.label} holds contracts that cancel each other`);
+    return { number: base.first, base: base.label, kind: base.kind, legs, blind: base.blind };
 };
 /** The smallest total stake that still gives every contract at least MIN_LEG_STAKE. */
 export const basketMinTotal = (legs: TBasketLeg[]): number => Math.ceil((MIN_LEG_STAKE / Math.min(...legs.map(l => l.share))) * 100) / 100;
@@ -188,40 +213,89 @@ export const basketStakes = (total: number, legs: TBasketLeg[]): number[] => {
 };
 
 /**
+ * WHICH BASKET, IF ANY. The AI prices both legs of every candidate with Deriv's real proposals (ask price and payout) and combines them with how
+ * often each outcome was MEASURED on this market (the backend's `basket_stats`: only the first contract wins / only the second / both / neither).
+ * Nothing is assumed: buying opposing contracts does not guarantee a profit, it usually costs the house margin twice. A candidate qualifies only if:
+ *   1. COVER (the two directional baskets, whose contracts cannot both win): a single win must pay more than BOTH contracts cost, otherwise winning
+ *      still loses money. Rise + Fall can never pass this (about 1.95 back on a 2.00 total cost).
+ *   2. EXPECTED RESULT: measured outcome frequencies x real payouts, as a fraction of the total cost, is at least `min_ev` (default 0).
+ *   3. SWEEP RISK: both contracts lost together no more often than `max_sweep` (default 60%) on this market.
+ *   4. LOSS LIMIT: the combined cost fits inside the stop loss that is still available.
+ * Of the qualifying candidates the AI buys the one with the best expected result (then the lower sweep risk). None qualifies = it waits.
+ */
+export type TBasketQuote = { label: string; ask: number; payout: number };
+export type TBasketStats = { sample?: number; p_first: number; p_second: number; p_both: number; kind?: string };
+export const BASKET_DEFAULT_MIN_EV = 0;
+export const BASKET_DEFAULT_MAX_SWEEP = 0.6;
+export type TBasketVerdict = { ok: boolean; reasons: string[]; structural: boolean; cost: number; ev: number; ev_pct: number; p_none: number; summary: string };
+export const evaluateBasket = (quotes: TBasketQuote[], stats: TBasketStats | undefined, o: { min_ev: number; max_sweep: number; room: number }): TBasketVerdict => {
+    const cost = Number(quotes.reduce((a, q) => a + q.ask, 0).toFixed(2));
+    if (!stats || ![stats.p_first, stats.p_second, stats.p_both].every(v => Number.isFinite(v)) || quotes.length !== 2) {
+        return { ok: false, reasons: ['no measured outcome frequencies came with this signal, so its expected result cannot be judged'], structural: false, cost, ev: 0, ev_pct: 0, p_none: 1, summary: 'expected result unknown' };
+    }
+    const [a, b] = quotes;
+    const p_none = Math.max(0, 1 - stats.p_first - stats.p_second - stats.p_both);
+    const ev = stats.p_both * (a.payout + b.payout - cost) + stats.p_first * (a.payout - cost) + stats.p_second * (b.payout - cost) - p_none * cost;
+    const ev_pct = cost > 0 ? ev / cost : 0;
+    const reasons: string[] = [];
+    let structural = false;
+    if (stats.p_both === 0) {
+        // the two contracts cannot both win: every single win must still pay more than the whole basket costs
+        for (const q of quotes) {
+            if (!(q.payout > cost)) {
+                structural = true;
+                reasons.push(`a win on ${q.label} pays ${q.payout.toFixed(2)} but the two contracts cost ${cost.toFixed(2)} together, so that win still loses ${(cost - q.payout).toFixed(2)}`);
+            }
+        }
+    }
+    if (ev_pct < o.min_ev) reasons.push(`expected result ${(ev_pct * 100).toFixed(1)}% of the stake is below the minimum ${(o.min_ev * 100).toFixed(1)}%`);
+    if (p_none > o.max_sweep) reasons.push(`both contracts lost together ${(p_none * 100).toFixed(0)}% of the time on this market (limit ${(o.max_sweep * 100).toFixed(0)}%)`);
+    if (cost > o.room) reasons.push(`the combined loss (${cost.toFixed(2)}) is more than the stop loss still allows (${o.room.toFixed(2)})`);
+    const pct = (v: number) => `${Math.round(v * 1000) / 10}%`;
+    const summary = `measured: only ${a.label} wins ${pct(stats.p_first)}, only ${b.label} ${pct(stats.p_second)}, both ${pct(stats.p_both)}, neither ${pct(p_none)}; expected result ${(ev_pct * 100).toFixed(1)}% of the stake`;
+    return { ok: reasons.length === 0, reasons, structural, cost, ev: Number(ev.toFixed(4)), ev_pct, p_none, summary };
+};
+
+/**
  * Why a basket-mode AI is not buying, in one line, from what the backend is sending right now. Tells an old backend (no basket fields) apart from a
- * quiet market, and counts what removed the basket candidates it did see (rejected by the backend, signal too weak,
- * signal weaker than the minimum strength, base unticked).
+ * quiet market or blocked digit precision, and counts what removed the entries it did see (signal weaker than the minimum strength, basket unticked).
  */
 export const basketDiagnosis = (
-    snapshots: Record<string, { signals: unknown[] }>,
+    snapshots: Record<string, { signals: unknown[]; precision?: { ok?: boolean; reason?: string } }>,
     config: { basket_keys?: string[]; min_confidence?: number },
 ): string => {
     const keys = new Set(config.basket_keys ?? ALL_BASKET_KEYS);
-    type S = { pair_key?: string; pair_types?: string[]; entry?: boolean; basket_entry?: boolean; basket_setup?: number | null; confidence?: number; basket_reject?: string };
-    let pair = 0, candidates = 0, old_backend = 0, unticked = 0, rejected = 0, weak = 0, ready = 0;
+    type S = { pair_key?: string; pair_types?: string[]; entry?: boolean; basket_candidate?: boolean; basket_entry?: boolean; basket_setup?: number | null; confidence?: number };
+    let pair = 0, entries = 0, old_backend = 0, unticked = 0, not_basket = 0, weak = 0, ready = 0, blocked = 0;
+    let blocked_reason = '';
     for (const snap of Object.values(snapshots)) {
+        if (snap.precision && snap.precision.ok === false) {
+            blocked += 1;
+            blocked_reason = snap.precision.reason ?? 'precision unknown';
+        }
         for (const raw of snap.signals as S[]) {
             if (!raw.pair_types || !raw.pair_key || !ALL_BASKET_KEYS.includes(raw.pair_key)) continue;
             pair += 1;
             if (raw.basket_setup === undefined) old_backend += 1;
-            if (!raw.entry && raw.basket_entry !== true) continue;
-            candidates += 1;
+            if (raw.entry !== true && raw.basket_candidate !== true) continue;
+            entries += 1;
             if (!keys.has(raw.pair_key)) unticked += 1;
-            else if (raw.basket_entry !== true) rejected += 1;
+            else if (raw.basket_entry !== true) not_basket += 1;
             else if ((config.min_confidence ?? 0) > 0 && (raw.confidence ?? 0) < (config.min_confidence ?? 0)) weak += 1;
             else ready += 1;
         }
     }
-    if (pair === 0) return 'The backend sent no basket signals at all. Is the backend running and connected?';
+    const blocked_note = blocked ? ` Digit-based entries are blocked on ${blocked} market${blocked === 1 ? '' : 's'} (${blocked_reason}); only Only Ups + Only Downs and Rise + Fall can trade there.` : '';
+    if (pair === 0) return `The backend sent no basket signals at all. Is the backend running and connected?${blocked_note}`;
     if (old_backend === pair) return 'The backend is an OLD version: it sends no basket fields (basket_entry / basket_setup), so no basket can be bought. Deploy the backend from this version (Render), then restart the AI.';
-    if (candidates === 0) return 'No basket qualifies on any market right now (no ranked-digit basket with a 2-tick run, no strong momentum). Waiting.';
-    if (ready > 0) return `${ready} basket entr${ready === 1 ? 'y is' : 'ies are'} ready.`;
+    if (entries === 0) return `No basket entry or candidate on any market right now (no 2 ticks in a row for the ranked digit basket). Waiting.${blocked_note}`;
+    if (ready > 0) return `${ready} basket candidate${ready === 1 ? ' is' : 's are'} ready to be priced.${blocked_note}`;
     const parts = [
-        rejected ? `${rejected} were rejected by the backend (the ranked digits select another basket, fewer than 2 of the 3 most frequent digits agree, or the market precision is unconfirmed)` : '',
+        not_basket ? `${not_basket} were not basket entries` : '',
         weak ? `${weak} were weaker than the minimum signal strength (${config.min_confidence})` : '',
         unticked ? `${unticked} were on an unticked basket` : '',
     ].filter(Boolean);
-    return `${candidates} candidate${candidates === 1 ? '' : 's'} seen, none is a basket entry: ${parts.join(', ')}.`;
+    return `${entries} basket signal${entries === 1 ? '' : 's'} seen, none can be bought: ${parts.join(', ')}.${blocked_note}`;
 };
 
 /** What the recovery lock matches on: the pair a signal belongs to, or its contract type when it is a single contract. */
@@ -323,7 +397,7 @@ export const buildConfigFromPreset = (level: TRiskLevel, balance: number): TAuto
         protect_trades: 0,
         contract_families: ALL_FAMILY_KEYS,
         both_sides: true,
-        basket_mode: true, // every basket signal buys the 2-contract basket at once; martingale x1.5 only after a full sweep
+        basket_mode: true, // every digit-pair signal buys the 3-contract basket at once; martingale x1.5 only after a full sweep
         basket_keys: ALL_BASKET_KEYS,
         stay_on_market: true, // recover a loss on the same market and pair; switch only after switch_after_losses losses or switch_wait_seconds without an entry
         switch_after_losses: DEFAULT_SWITCH_AFTER_LOSSES,
@@ -941,31 +1015,22 @@ export class AutoPilotEngine {
         for (const [symbol, snap] of Object.entries(gated)) {
             if (lock && symbol !== lock.symbol) continue;
             for (const sig of snap.signals) {
-                if (sig.family !== 'run_bias' || (!sig.entry && !(basket && (sig as { basket_entry?: boolean }).basket_entry === true))) continue;
+                // A directional basket CANDIDATE keeps entry=false so no other mode can ever buy it; only basket mode reads it.
+                const is_candidate = basket && (sig as { basket_candidate?: boolean }).basket_candidate === true;
+                if (sig.family !== 'run_bias' || (!sig.entry && !is_candidate)) continue;
                 if (sig.contract_type === 'ONETOUCH' || sig.contract_type === 'NOTOUCH') continue; // Touch / No Touch are not traded by the AI
                 if ((this.config.min_confidence ?? 0) > 0 && (sig.confidence ?? 0) < (this.config.min_confidence ?? 0)) continue; // not strong enough
                 if (lock && recoveryKey(sig as { pair_key?: string; contract_type: string }) !== lock.key) continue; // recover with the same pair/contract
                 // A PAIR signal: the sequence favours two contracts at once (0,2,4 = Even + Under 5; 5,7,9 = Odd + Over 4; rising + odd = Rise + Odd; falling + even = Fall + Even).
                 const pair_types = (sig as { pair_types?: string[] }).pair_types;
                 if (basket) {
-                    // 2-contract basket: only a basket signal of a ticked base. The backend is the source of truth: it names the basket (digit pair from the
-                    // ranked digits, or Only Ups + Only Downs) and its setup number (1-5). The AI never works a basket out for itself.
+                    // Two-contract basket: a digit basket the ranked digits selected, or a directional candidate (Only Ups + Only Downs, Rise + Fall).
+                    // No chart direction is needed. The backend judged the entry (`basket_entry`) and names the setup (1-6) the AI cross-checks.
                     const bk = (sig as { pair_key?: string }).pair_key;
-                    const b = sig as { basket_setup?: number | null; basket_entry?: boolean; basket_reject?: string };
+                    const b = sig as { basket_setup?: number | null; basket_entry?: boolean };
                     if (!pair_types || !bk || !basket_keys.has(bk)) continue;
-                    if (b.basket_entry !== true) {
-                        if (b.basket_reject && sig.run_id !== undefined) {
-                            const rkey = `${symbol}|${sig.contract_type}|${sig.run_id}|rejected`;
-                            if (!this.logged_rejects.has(rkey)) {
-                                if (this.logged_rejects.size > 300) this.logged_rejects.clear();
-                                this.logged_rejects.add(rkey);
-                                const trig = (sig as { trigger_contract?: string }).trigger_contract ?? sig.contract_type;
-                                this.hooks?.onLog?.('info', `Signal rejected on ${symbol} (${OPPOSITE_LABEL[trig] ?? trig}, base ${bk}): ${b.basket_reject}. No basket is bought, the AI waits.`);
-                            }
-                        }
-                        continue;
-                    }
-                    if (!Number.isInteger(b.basket_setup)) continue;
+                    if (b.basket_entry !== true || !Number.isInteger(b.basket_setup)) continue;
+                    if ((this.blocked.get(`${symbol}|basket:${bk}`) ?? 0) > now) continue; // priced and turned down a moment ago
                 } else if (pairs_only) {
                     // Pairs only: nothing but a ticked pair is traded, never a single contract.
                     const pk = pairKeyOf(sig as { pair_key?: string; contract_type: string });
@@ -1023,7 +1088,16 @@ export class AutoPilotEngine {
         // the strongest bias. The strongest bias alone kept picking the same market, because a market's bias changes slowly.
         const best_first = (this.config.min_confidence ?? 0) > 0; // quality gate on: the strongest measured signal goes first
         found.sort((a, b) => (best_first ? b.candidate.confidence - a.candidate.confidence : 0) || Number(b.confluence) - Number(a.confluence) || Number(b.pair) - Number(a.pair) || b.idle - a.idle || b.candidate.confidence - a.candidate.confidence);
-        return found[0].candidate;
+        const chosen = found[0].candidate;
+        if (basket) {
+            // ONE basket is bought, but it is chosen among every candidate of the market that was picked (priced together in _enterBasket).
+            const chosen_key = (chosen as { pair_key?: string }).pair_key;
+            (chosen as unknown as { basket_alternatives?: TCandidate[] }).basket_alternatives = found
+                .slice(1)
+                .map(f => f.candidate)
+                .filter(c => c.symbol === chosen.symbol && (c as { pair_key?: string }).pair_key !== chosen_key);
+        }
+        return chosen;
     }
 
     private _startPing() {
@@ -1174,10 +1248,10 @@ export class AutoPilotEngine {
         }
         this.last_market = candidate.symbol;
         this.last_traded.set(candidate.symbol, Date.now());
-        const need = TREND_NEEDED[candidate.contract_type];
-        // A basket signal was already judged by the backend (Only Ups + Only Downs needs strong momentum there): its first contract's own trend rule does not apply.
+        // A basket is direction-neutral (Only Ups + Only Downs, Rise + Fall hold BOTH sides), so no single chart trend is required for it.
         const is_basket = this.config.basket_mode === true && BASKET_BASES.some(b => b.key === (candidate as { pair_key?: string }).pair_key);
-        if (!need || is_basket || (candidate as { trend?: string }).trend === need) {
+        const need = is_basket ? undefined : TREND_NEEDED[candidate.contract_type];
+        if (!need || (candidate as { trend?: string }).trend === need) {
             this._enterNow(candidate, wanted_stake, tag);
             return;
         }
@@ -1431,73 +1505,86 @@ export class AutoPilotEngine {
     }
 
     /**
-     * The 2-contract basket. Both `buy` requests are sent in the same event-loop tick with Promise.all, after both proposals were checked. Each buy is wrapped so a refusal
-     * of one comes back as a value instead of rejecting the whole Promise.all: a contract that DID get bought is never left unwatched.
+     * The two-contract basket. The AI prices EVERY basket candidate of the chosen market (the digit basket the ranked digits selected, Only Ups +
+     * Only Downs, Rise + Fall) with Deriv's real proposals, weighs each with evaluateBasket and buys at most ONE: the best qualifying candidate, or
+     * none (it waits). The winner's two `buy` requests are sent in the same event-loop tick with Promise.all. Each buy is wrapped so a refusal of one
+     * comes back as a value instead of rejecting the whole Promise.all: a contract that DID get bought is never left unwatched.
+     * The purchase, the pair bookkeeping and _basketNext (the stake machine) are exactly as before; only the choice among candidates is new.
      */
-    private _enterBasket(candidate: TCandidate, wanted_total: number, tag?: TAutoPilotEvent['tag']) {
-        const meta = candidate as { pair_key?: string };
-        // The AI builds the SAME two-contract setup the backend judged, or buys nothing.
-        const setup = basketSetup(meta.pair_key);
+    private _enterBasket(first: TCandidate, wanted_total: number, tag?: TAutoPilotEvent['tag']) {
+        const pool = [first, ...(((first as unknown as { basket_alternatives?: TCandidate[] }).basket_alternatives) ?? [])];
         const retry = (ms: number) => setTimeout(() => this._findAndEnter(wanted_total, tag), ms);
-        if (!setup) {
-            this.blocked.set(`${candidate.symbol}|${candidate.contract_type}`, Date.now() + 5000);
+        type TBuilt = { leg: TBasketLeg; stake: number; cand: TCandidate; params: Record<string, unknown> };
+        type TPrepared = { candidate: TCandidate; setup: TBasketSetup; total: number; built: TBuilt[]; run_key: string; first_seen: number; audit?: TBasketAudit };
+        const prepared: TPrepared[] = [];
+        for (const candidate of pool) {
+            const meta = candidate as { pair_key?: string };
+            // The two-contract setup comes from the key alone (no direction, no third contract).
+            const setup = basketSetup(meta.pair_key);
+            if (!setup) {
+                this.blocked.set(`${candidate.symbol}|${candidate.contract_type}`, Date.now() + 5000);
+                continue;
+            }
+            // The backend names the setup (1-6) it judged. If the AI would build a different one, the signal and the basket do not match: do not buy.
+            const announced = (candidate as { basket_setup?: number | null }).basket_setup;
+            if (!Number.isInteger(announced) || announced !== setup.number) {
+                this.hooks?.onLog?.('error', `Basket skipped on ${candidate.symbol}: the backend judged setup ${announced ?? 'none'} but this signal builds setup ${setup.number}.`);
+                this.blocked.set(`${candidate.symbol}|${candidate.contract_type}`, Date.now() + 300_000);
+                continue;
+            }
+            const audit = (candidate as { audit?: TBasketAudit }).audit;
+            if (audit && audit.symbol !== candidate.symbol) {
+                this.hooks?.onLog?.('error', `Basket skipped: the signal's audit record is for ${audit.symbol} but it was read on ${candidate.symbol}. Nothing is bought.`);
+                this.blocked.set(`${candidate.symbol}|${candidate.contract_type}`, Date.now() + 300_000);
+                continue;
+            }
+            const min_total = basketMinTotal(setup.legs);
+            const total = Number(Math.max(wanted_total, min_total).toFixed(2));
+            if (total > wanted_total && this.step === 1 && !prepared.length) this.hooks?.onLog?.('info', `Basket total ${wanted_total} is too small for a ${Math.round(Math.min(...setup.legs.map(l => l.share)) * 100)}% contract (Deriv's minimum stake is ${MIN_LEG_STAKE}): using ${total} ${this.currency}.`);
+            const stakes = basketStakes(total, setup.legs);
+            try {
+                const built = setup.legs.map((leg, i) => {
+                    const cand = {
+                        ...candidate,
+                        contract_type: leg.type,
+                        label: leg.label,
+                        duration_ticks: leg.ticks,
+                        prediction: leg.type === 'DIGITOVER' ? 4 : leg.type === 'DIGITUNDER' ? 5 : undefined,
+                        pair_with: undefined,
+                        basis: `Basket setup ${setup.number}: ${setup.base}.`,
+                    } as unknown as TCandidate;
+                    return { leg, stake: stakes[i], cand, params: buildTradeParameters(cand, stakes[i], this.currency) };
+                });
+                const run_key = `${candidate.symbol}|${candidate.contract_type}|${(candidate as { run_id?: number | string }).run_id}`;
+                // when this signal was first seen, read BEFORE the proposals are requested (so slow proposals can make it expire)
+                prepared.push({ candidate, setup, total, built, audit, run_key, first_seen: this.seen_at.get(run_key) ?? Date.now() });
+            } catch (err) {
+                // Not both contracts can be built on this market (one is not offered): nothing was sent, no partial basket.
+                const detail = err instanceof Error ? err.message : 'Could not build the basket';
+                this.hooks?.onLog?.('info', `Basket skipped on ${candidate.symbol}: ${detail}`);
+                this.blocked.set(`${candidate.symbol}|${candidate.contract_type}`, Date.now() + 300_000);
+            }
+        }
+        if (!prepared.length) {
             retry(500);
             return;
         }
-        // The backend names the setup (1-5) it judged. If the AI would build a different one, the signal and the basket do not match: do not buy.
-        const announced = (candidate as { basket_setup?: number | null }).basket_setup;
-        if (!Number.isInteger(announced) || announced !== setup.number) {
-            this.hooks?.onLog?.('error', `Basket skipped on ${candidate.symbol}: the backend judged setup ${announced ?? 'none'} but this signal builds setup ${setup.number}.`);
-            this.blocked.set(`${candidate.symbol}|${candidate.contract_type}`, Date.now() + 300_000);
-            retry(500);
-            return;
-        }
-        const audit = (candidate as { audit?: TBasketAudit }).audit;
-        if (audit && audit.symbol !== candidate.symbol) {
-            this.hooks?.onLog?.('error', `Basket skipped: the signal's audit record is for ${audit.symbol} but it was read on ${candidate.symbol}. Nothing is bought.`);
-            this.blocked.set(`${candidate.symbol}|${candidate.contract_type}`, Date.now() + 300_000);
-            retry(500);
-            return;
-        }
-        const min_total = basketMinTotal(setup.legs);
-        const total = Number(Math.max(wanted_total, min_total).toFixed(2));
-        if (total > wanted_total && this.step === 1) this.hooks?.onLog?.('info', `Basket total ${wanted_total} is too small for a ${Math.round(Math.min(...setup.legs.map(l => l.share)) * 100)}% contract (Deriv's minimum stake is ${MIN_LEG_STAKE}): using ${total} ${this.currency}.`);
+        const total_needed = Math.max(...prepared.map(p => p.total));
         const live_balance = this.connection.accountInfo?.balance;
-        if (typeof live_balance === 'number' && Number.isFinite(live_balance) && total > live_balance) {
-            this.hooks?.onLog?.('error', `The basket total (${total} ${this.currency}) is more than the account balance (${live_balance.toFixed(2)}). Stopping.`);
+        if (typeof live_balance === 'number' && Number.isFinite(live_balance) && total_needed > live_balance) {
+            this.hooks?.onLog?.('error', `The basket total (${total_needed} ${this.currency}) is more than the account balance (${live_balance.toFixed(2)}). Stopping.`);
             this.stop('balance is too low for the basket');
             return;
         }
-        const stakes = basketStakes(total, setup.legs);
-        let built: { leg: TBasketLeg; stake: number; cand: TCandidate; params: Record<string, unknown> }[];
-        try {
-            built = setup.legs.map((leg, i) => {
-                const cand = {
-                    ...candidate,
-                    contract_type: leg.type,
-                    label: leg.label,
-                    duration_ticks: leg.ticks,
-                    prediction: leg.type === 'DIGITOVER' ? 4 : leg.type === 'DIGITUNDER' ? 5 : undefined,
-                    pair_with: undefined,
-                    basis: `Basket setup ${setup.number}: ${setup.base}.`,
-                } as unknown as TCandidate;
-                return { leg, stake: stakes[i], cand, params: buildTradeParameters(cand, stakes[i], this.currency) };
-            });
-        } catch (err) {
-            // Not both contracts can be built on this market (one is not offered): nothing was sent, no partial basket.
-            const detail = err instanceof Error ? err.message : 'Could not build the basket';
-            this.hooks?.onLog?.('info', `Basket skipped on ${candidate.symbol}: ${detail}`);
-            this.blocked.set(`${candidate.symbol}|${candidate.contract_type}`, Date.now() + 300_000);
-            retry(500);
-            return;
-        }
         this.busy = true;
-        this.lastCandidate = candidate;
+        this.lastCandidate = prepared[0].candidate;
         this.last_live_at = Date.now();
         this.entry_tag = tag;
-        this._emit({ phase: 'entering', symbol: candidate.symbol, contract_type: candidate.contract_type, label: `Setup ${setup.number}: ${setup.base}`, confidence: candidate.confidence, stake: total, tag });
-        this.hooks?.onLog?.('info', `Basket setup ${setup.number} on ${candidate.symbol}: ${built.map(b => `${b.leg.label} ${b.stake}`).join(' + ')} = ${total} ${this.currency} (${setup.kind} basket, blind spot ${setup.blind}).`);
-        const buyLeg = async (b: (typeof built)[number]) => {
+        this._emit({ phase: 'entering', symbol: first.symbol, contract_type: prepared[0].candidate.contract_type, label: prepared.length > 1 ? `Choosing one of ${prepared.length} baskets` : `Setup ${prepared[0].setup.number}: ${prepared[0].setup.base}`, confidence: prepared[0].candidate.confidence, stake: total_needed, tag });
+        for (const p of prepared) {
+            this.hooks?.onLog?.('info', `Basket setup ${p.setup.number} on ${p.candidate.symbol}: ${p.built.map(b => `${b.leg.label} ${b.stake}`).join(' + ')} = ${p.total} ${this.currency} (blind spot ${p.setup.blind}).`);
+        }
+        const buyLeg = async (b: TBuilt) => {
             const t0 = Date.now();
             try {
                 const res = await this.connection.send({ buy: '1', price: b.stake, parameters: b.params });
@@ -1509,20 +1596,18 @@ export class AutoPilotEngine {
                 return { ok: false as const, b, err };
             }
         };
-        // ALL-OR-NOTHING. Every contract is priced first (a proposal for each leg, all requested together); only when EVERY quote is valid and the
-        // signal is still fresh are all the buys sent together, in the same event-loop tick. One missing, invalid or too expensive quote = nothing is bought.
-        // (A buy can still be refused after a good quote: that is reported loudly, and the legs that did go through are tracked.)
-        const run_key = `${candidate.symbol}|${candidate.contract_type}|${(candidate as { run_id?: number | string }).run_id}`;
-        const first_seen = this.seen_at.get(run_key) ?? Date.now();
+        // ALL-OR-NOTHING. Every contract of every candidate is priced first (a proposal for each leg, all requested together); only the WINNING basket
+        // is bought, and only when EVERY quote of it is valid and the signal is still fresh. Its two buys are sent together, in the same event-loop tick.
+        // One missing, invalid or too expensive quote = that basket is not bought. (A buy can still be refused after a good quote: that is reported
+        // loudly, and the legs that did go through are tracked.)
         const abort = (why: string) => {
             this.busy = false;
-            this.hooks?.onLog?.('error', `Basket on ${candidate.symbol} NOT bought: ${why}. No contract was bought, and this signal is not replayed.`);
-            const rid = (candidate as { run_id?: number | string }).run_id;
-            if (rid !== undefined) this.used_runs.add(run_key);
+            this.hooks?.onLog?.('error', `Basket on ${first.symbol} NOT bought: ${why}. No contract was bought, and this signal is not replayed.`);
+            for (const p of prepared) if ((p.candidate as { run_id?: number | string }).run_id !== undefined) this.used_runs.add(p.run_key);
             this._emit({ phase: 'waiting', reason: `basket not bought: ${why}` });
             retry(300);
         };
-        const quoteLeg = async (b: (typeof built)[number]) => {
+        const quoteLeg = async (b: TBuilt) => {
             let res: { proposal?: { ask_price?: unknown; payout?: unknown } } | undefined;
             try {
                 res = await this.connection.send({ proposal: 1, ...b.params });
@@ -1536,48 +1621,74 @@ export class AutoPilotEngine {
             if (!(payout > ask)) throw new Error(`${b.leg.label} would pay ${payout.toFixed(2)} on a cost of ${ask.toFixed(2)}`);
             return { b, ask, payout };
         };
-        if (audit) for (const line of formatAudit(audit)) this.hooks?.onLog?.('info', line);
-        Promise.all(built.map(quoteLeg))
-            .then(quotes => {
-                // RISK CHECK on the real proposal prices (never assume two opposing or overlapping contracts guarantee a profit):
-                //   worst case = both legs lose = the whole total stake; best case = every leg that can win does; "one wins" = only the weaker leg pays.
-                // The directional basket (Only Ups + Only Downs) is only bought when ONE winning leg already pays more than the whole total stake.
-                const cost = quotes.reduce((a, q) => a + q.ask, 0);
-                const paid = quotes.map(q => q.payout);
-                const one_wins = Math.min(...paid) - cost;
-                const all_win = paid.reduce((a, b) => a + b, 0) - cost;
-                this.hooks?.onLog?.('info', `Risk on ${candidate.symbol}: cost ${cost.toFixed(2)}, worst case -${cost.toFixed(2)} (every leg loses), one leg wins ${one_wins >= 0 ? '+' : ''}${one_wins.toFixed(2)}, every leg wins +${all_win.toFixed(2)}. Break-even needs the winning legs to pay back ${cost.toFixed(2)}; a basket never guarantees a profit.`);
-                if (setup.kind === 'directional' && !(one_wins > 0)) return abort(`Only Ups + Only Downs is not worth buying: one winning leg would pay ${Math.min(...paid).toFixed(2)} on a total cost of ${cost.toFixed(2)} (net ${one_wins.toFixed(2)})`);
-                this.hooks?.onLog?.('info', `Proposals valid: ${quotes.map(q => `${q.b.leg.label} ${q.ask.toFixed(2)} -> ${q.payout.toFixed(2)}`).join(', ')}. Sending both buys together.`);
-                if (!this.running) return abort('the AI was stopped while the proposals were coming in');
-                if (Date.now() - first_seen > MAX_SIGNAL_AGE_MS) return abort(`the signal expired (${Date.now() - first_seen} ms old, the limit is ${MAX_SIGNAL_AGE_MS} ms)`);
-                place();
-            })
-            .catch(err => abort(err instanceof Error ? err.message : 'a proposal failed'));
-        // The sends start synchronously inside this one call: same event-loop tick.
-        const place = () => Promise.all(built.map(buyLeg)).then(results => {
-            const bought = results.filter((r): r is Extract<(typeof results)[number], { ok: true }> => r.ok);
-            const failed = results.filter(r => !r.ok);
-            if (!bought.length) {
-                const raw = String((failed[0] as { err?: { message?: string } })?.err?.message || 'Failed to place the basket');
-                this.busy = false;
-                this.hooks?.onLog?.('error', `Basket on ${candidate.symbol} not bought: ${raw}`);
-                if (REFUSAL_PATTERN.test(raw) && this.refused < 8) {
-                    this.refused += 1;
-                    this.blocked.set(`${candidate.symbol}|${candidate.contract_type}`, Date.now() + 300_000);
-                    retry(500);
+        // The sends of the winning basket start synchronously inside this one call: same event-loop tick.
+        const place = (win: TPrepared) => {
+            const { candidate, setup, built } = win;
+            return Promise.all(built.map(buyLeg)).then(results => {
+                const bought = results.filter((r): r is Extract<(typeof results)[number], { ok: true }> => r.ok);
+                const failed = results.filter(r => !r.ok);
+                if (!bought.length) {
+                    const raw = String((failed[0] as { err?: { message?: string } })?.err?.message || 'Failed to place the basket');
+                    this.busy = false;
+                    this.hooks?.onLog?.('error', `Basket on ${candidate.symbol} not bought: ${raw}`);
+                    if (REFUSAL_PATTERN.test(raw) && this.refused < 8) {
+                        this.refused += 1;
+                        this.blocked.set(`${candidate.symbol}|${candidate.contract_type}`, Date.now() + 300_000);
+                        retry(500);
+                        return;
+                    }
+                    this._emit({ phase: 'error', symbol: candidate.symbol, error: raw });
+                    this.stop('trade placement failed');
                     return;
                 }
-                this._emit({ phase: 'error', symbol: candidate.symbol, error: raw });
-                this.stop('trade placement failed');
-                return;
-            }
-            this.hooks?.onLog?.(failed.length ? 'error' : 'success', `Atomic purchase result on ${candidate.symbol}: ${bought.length} of ${built.length} contracts bought${failed.length ? ' (a buy was refused AFTER its quote was valid)' : ''}.`);
-            for (const f of failed) this.hooks?.onLog?.('error', `${f.b.leg.label} could not be bought (${String((f as { err?: { message?: string } }).err?.message ?? 'refused')}): the basket runs with ${bought.length} of ${setup.legs.length} contracts.`);
-            const pair: TPair = { pending: bought.length, profit: 0, stake: Number(bought.reduce((a, r) => a + r.b.stake, 0).toFixed(2)), basket: true, returned: 0, legs: bought.length, intended: wanted_total };
-            this.ladder_spent = Number((this.ladder_spent + pair.stake).toFixed(2));
-            for (const r of bought) this._watch(r.b.cand, r.b.stake, r.id, r.b.leg.ticks, pair);
-        });
+                this.hooks?.onLog?.(failed.length ? 'error' : 'success', `Atomic purchase result on ${candidate.symbol}: ${bought.length} of ${built.length} contracts bought${failed.length ? ' (a buy was refused AFTER its quote was valid)' : ''}.`);
+                for (const f of failed) this.hooks?.onLog?.('error', `${f.b.leg.label} could not be bought (${String((f as { err?: { message?: string } }).err?.message ?? 'refused')}): the basket runs with ${bought.length} of ${setup.legs.length} contracts.`);
+                const pair: TPair = { pending: bought.length, profit: 0, stake: Number(bought.reduce((a, r) => a + r.b.stake, 0).toFixed(2)), basket: true, returned: 0, legs: bought.length, intended: wanted_total };
+                this.ladder_spent = Number((this.ladder_spent + pair.stake).toFixed(2));
+                for (const r of bought) this._watch(r.b.cand, r.b.stake, r.id, r.b.leg.ticks, pair);
+            });
+        };
+        for (const p of prepared) if (p.audit) for (const line of formatAudit(p.audit)) this.hooks?.onLog?.('info', line);
+        Promise.all(
+            prepared.map(async p => {
+                try {
+                    return { p, quotes: await Promise.all(p.built.map(quoteLeg)), error: '' };
+                } catch (err) {
+                    return { p, quotes: null as null | Awaited<ReturnType<typeof quoteLeg>>[], error: err instanceof Error ? err.message : 'a proposal failed' };
+                }
+            }),
+        )
+            .then(results => {
+                const room = Math.abs(this.config.stop_loss) + this.total_profit; // what the stop loss still allows
+                const opts = { min_ev: this.config.basket_min_ev ?? BASKET_DEFAULT_MIN_EV, max_sweep: this.config.basket_max_sweep ?? BASKET_DEFAULT_MAX_SWEEP, room };
+                const judged = results.map(r => {
+                    if (!r.quotes) return { r, verdict: null as TBasketVerdict | null, why: r.error };
+                    const verdict = evaluateBasket(r.quotes.map(q => ({ label: q.b.leg.label, ask: q.ask, payout: q.payout })), (r.p.candidate as { basket_stats?: TBasketStats }).basket_stats, opts);
+                    return { r, verdict, why: verdict.ok ? '' : verdict.reasons.join('; ') };
+                });
+                for (const j of judged) {
+                    this.hooks?.onLog?.('info', `Basket candidate ${j.r.p.setup.base} (setup ${j.r.p.setup.number}) on ${j.r.p.candidate.symbol}: ${j.verdict ? j.verdict.summary : 'no valid proposals'} -> ${j.why ? `REJECTED: ${j.why}` : 'qualifies'}.`);
+                }
+                const qualifying = judged.filter(j => !j.why && j.r.quotes).sort((x, y) => (y.verdict?.ev_pct ?? 0) - (x.verdict?.ev_pct ?? 0) || (x.verdict?.p_none ?? 1) - (y.verdict?.p_none ?? 1));
+                if (!qualifying.length) {
+                    // a rejected directional basket is not priced again for a while (a structural reason, like Rise + Fall, for longer)
+                    for (const j of judged) {
+                        if (j.r.p.setup.kind === 'directional') this.blocked.set(`${j.r.p.candidate.symbol}|basket:${(j.r.p.candidate as { pair_key?: string }).pair_key}`, Date.now() + (j.verdict?.structural ? 30_000 : 10_000));
+                    }
+                    return abort(judged.map(j => (judged.length > 1 ? `${j.r.p.setup.base}: ${j.why}` : j.why)).join(' | '));
+                }
+                const win = qualifying[0];
+                const quotes = win.r.quotes as Awaited<ReturnType<typeof quoteLeg>>[];
+                if (judged.length > 1) this.hooks?.onLog?.('info', `The AI chose ${win.r.p.setup.base} (setup ${win.r.p.setup.number}) as the ONE basket: expected result ${((win.verdict?.ev_pct ?? 0) * 100).toFixed(1)}% of the stake.`);
+                for (const p of prepared) if (p !== win.r.p && (p.candidate as { run_id?: number | string }).run_id !== undefined) this.used_runs.add(p.run_key);
+                this.lastCandidate = win.r.p.candidate;
+                this.hooks?.onLog?.('info', `Proposals valid: ${quotes.map(q => `${q.b.leg.label} ${q.ask.toFixed(2)} -> ${q.payout.toFixed(2)}`).join(', ')}. Sending all ${quotes.length} buys together.`);
+                if (!this.running) return abort('the AI was stopped while the proposals were coming in');
+                const first_seen = win.r.p.first_seen;
+                if (Date.now() - first_seen > MAX_SIGNAL_AGE_MS) return abort(`the signal expired (${Date.now() - first_seen} ms old, the limit is ${MAX_SIGNAL_AGE_MS} ms)`);
+                place(win.r.p);
+            })
+            .catch(err => abort(err instanceof Error ? err.message : 'a proposal failed'));
     }
 
     /** The basket's stake machine, run when the last of its contracts has settled. */
