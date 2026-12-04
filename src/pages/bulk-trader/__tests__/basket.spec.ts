@@ -1,4 +1,4 @@
-import { AutoPilotEngine, TAutoPilotConfig, buildConfigFromPreset, BASKET_BASES, basketSetup, basketStakes, basketMinTotal, basketHasConflict, basketDiagnosis, twoLegBasket, evaluateBasket, chooseBasket, BASKET_TWO_SHARES } from '../autoPilotEngine';
+import { AutoPilotEngine, marketHold, TAutoPilotConfig, buildConfigFromPreset, BASKET_BASES, basketSetup, basketStakes, basketMinTotal, basketHasConflict, basketDiagnosis, twoLegBasket, evaluateBasket, chooseBasket, BASKET_TWO_SHARES } from '../autoPilotEngine';
 import type { TSnapshotMap } from '../analysis-types';
 import { typeKey } from '../../journal/selfReview';
 
@@ -286,13 +286,15 @@ describe('two-contract basket building blocks', () => {
         expect(evaluateBasket('digit', { kind: 'digit', p_digit: [0.5, 0.5] as never }, [q('DIGITEVEN', 1, 1.95), q('DIGITUNDER', 1, 1.95)]).qualifies).toBe(false);
         expect(evaluateBasket('only', { kind: 'digit' }, [q('RUNHIGH', 1, 3.8), q('RUNLOW', 1, 3.8)]).qualifies).toBe(false);
     });
-    it('chooseBasket picks ONE: the best expected return on cost; ties go to digit, then Only, then Rise + Fall; none = wait', () => {
+    it('chooseBasket picks ONE: Only Ups + Only Downs whenever it qualifies, otherwise the best expected return (ties: digit, then Rise + Fall); none = wait', () => {
         const mk = (kind: any, ev_pct: number, qualifies = true) => ({ kind, types: [], cost: 2, ev: 0, ev_pct, best: 1, worst: -2, outcomes: [], qualifies, reason: '' });
         expect(chooseBasket([mk('digit', 0.1), mk('only', 0.3), mk('rise_fall', 0.2)])?.kind).toBe('only');
-        expect(chooseBasket([mk('digit', 0.1), mk('only', 0.1)])?.kind).toBe('digit');
-        expect(chooseBasket([mk('rise_fall', 0.1), mk('only', 0.1)])?.kind).toBe('only');
+        expect(chooseBasket([mk('digit', 0.5), mk('only', 0.01), mk('rise_fall', 0.4)])?.kind).toBe('only'); // PRIORITY: even with a much lower return
+        expect(chooseBasket([mk('digit', 0.1), mk('rise_fall', 0.3)])?.kind).toBe('rise_fall'); // no Only basket: the best return
+        expect(chooseBasket([mk('digit', 0.2), mk('rise_fall', 0.2)])?.kind).toBe('digit'); // tie
         expect(chooseBasket([mk('digit', 0.5, false), mk('only', 0.1, true)])?.kind).toBe('only');
-        expect(chooseBasket([mk('digit', 0.5, false)])).toBeNull();
+        expect(chooseBasket([mk('digit', 0.3), mk('only', 0.5, false)])?.kind).toBe('digit'); // Only does not qualify: it is never chosen
+        expect(chooseBasket([mk('digit', 0.5, false), mk('only', 0.4, false)])).toBeNull();
         expect(chooseBasket([])).toBeNull();
     });
 });
@@ -426,13 +428,30 @@ describe('the AI chooses ONE basket, or waits', () => {
         expect(h.logs.filter(l => /QUALIFIES/.test(l))).toHaveLength(2);
         expect(h.logs.some(l => /Basket chosen on R_T2: Only Ups \+ Only Downs \(only\)/.test(l))).toBe(true);
     });
-    it('the strongest digit edge beats the directional basket: the digit basket is the one bought', async () => {
-        const h = two([ONLY(0.3, 0.3), DIGIT(DIG_STRONG), RISEFALL()]);
+    it('when Only Ups + Only Downs does not qualify, the best of the others is bought (here the digit basket)', async () => {
+        const h = two([ONLY(0.25, 0.25), DIGIT(DIG_STRONG), RISEFALL()]);
         h.engine.start();
         await wait(300);
         h.engine.stop();
         expect(bought(h)).toEqual(['DIGITEVEN', 'DIGITUNDER']);
         expect(h.conn.buys_()).toHaveLength(2);
+    });
+    it('Only Ups + Only Downs is PRIORITISED: bought even though the digit basket has the higher expected return', async () => {
+        const h = two([DIGIT(DIG_STRONG), ONLY(0.3, 0.3)]); // digit 24% of its cost, Only 14%
+        h.engine.start();
+        await wait(300);
+        h.engine.stop();
+        expect(bought(h)).toEqual(['RUNHIGH', 'RUNLOW']);
+        expect(h.conn.buys_()).toHaveLength(2);
+    });
+    it('across markets an Only Ups + Only Downs basket is looked at first, even if another market has a stronger digit signal', async () => {
+        const h = make({ R_A: [DIGIT(DIG_STRONG, { confidence: 95 })], R_B: [ONLY(0.3, 0.3, { confidence: 60 })] }, { ...bk, stake: 2 });
+        h.conn.quote = real;
+        h.engine.start();
+        await wait(300);
+        h.engine.stop();
+        expect(bought(h)).toEqual(['RUNHIGH', 'RUNLOW']);
+        expect(h.conn.buys_()[0].parameters.underlying_symbol).toBe('R_B');
     });
     it('no basket qualifies: nothing is bought, the reasons are logged, the AI keeps waiting', async () => {
         const h = two([DIGIT(UNIFORM), ONLY(0.25, 0.25), RISEFALL()]);
@@ -472,14 +491,15 @@ describe('the AI chooses ONE basket, or waits', () => {
         expect(h.conn.log.filter(x => x === 'proposal').length).toBeLessThanOrEqual(2);
     });
     it('while recovering after a loss only the locked pair is considered (the recovery lock is respected)', async () => {
-        const h = two([ONLY(0.3, 0.3), DIGIT(DIG_STRONG)]);
+        const h = two([ONLY(0.3, 0.3), DIGIT(DIG_STRONG)], { stay_on_market: true });
         h.engine.start();
         await wait(250);
-        expect(bought(h)).toEqual(['DIGITEVEN', 'DIGITUNDER']);
+        expect(bought(h)).toEqual(['RUNHIGH', 'RUNLOW']); // Only Ups + Only Downs has priority
         settleRound(h, 0, [-1, -1]);
         await wait(300);
         h.engine.stop();
-        expect(bought(h).slice(2, 4)).toEqual(['DIGITEVEN', 'DIGITUNDER']);
+        // the next basket is again the locked pair (Only Ups + Only Downs), never a switch to the digit pair mid-recovery
+        expect(bought(h).slice(2, 4)).toEqual(['RUNHIGH', 'RUNLOW']);
     });
 });
 
@@ -659,5 +679,85 @@ describe('a silent AI explains itself (two-contract baskets)', () => {
     it('blocked decimal precision is named (digit entries are blocked, never guessed)', () => {
         const text = basketDiagnosis(snap([{ basket_kind: 'only', pair_key: 'only_updown', entry: true, confidence: 70 }], { ok: false, reason: 'precision unknown: test' }), cfg);
         expect(text).toMatch(/Digit entries are BLOCKED on R_X: precision unknown: test/);
+    });
+});
+
+describe('the AI switches market only when its current run is in overall profit', () => {
+    it('marketHold: the market is held until the run is above zero; no run, a profitable run or the switch turned off = free', () => {
+        expect(marketHold(null)).toBeNull();
+        expect(marketHold({ symbol: 'R_A', profit: -2 })).toBe('R_A');
+        expect(marketHold({ symbol: 'R_A', profit: 0 })).toBe('R_A'); // break-even is not a profit
+        expect(marketHold({ symbol: 'R_A', profit: 0.01 })).toBeNull();
+        expect(marketHold({ symbol: 'R_A', profit: -2 }, false)).toBeNull();
+    });
+    const two_markets = (cfg: Partial<TAutoPilotConfig> = {}) => {
+        const h = make({ R_A: [DIGIT(DIG_STRONG, { confidence: 90 })], R_B: [DIGIT(DIG_STRONG, { confidence: 70 })] }, { ...bk, stake: 2, ...cfg });
+        h.conn.quote = real;
+        return h;
+    };
+    const symbolsOf = (h: { conn: Conn }) => h.conn.buys_().map(b => b.parameters.underlying_symbol);
+    it('a loss keeps the AI on the same market even when another market is idler and its own market goes quiet', async () => {
+        const h = two_markets();
+        h.engine.start();
+        await wait(250);
+        expect(symbolsOf(h)).toEqual(['R_A', 'R_A']);
+        h.snapshots.R_A.signals = [] as never; // R_A goes quiet: before, the AI would switch to R_B now
+        settleRound(h, 0, [-1, -1]);
+        await wait(500);
+        expect(h.conn.buys_()).toHaveLength(2); // nothing bought on R_B
+        expect(h.logs.some(l => /Staying on R_A: this run is -2\.00 USD/.test(l))).toBe(true);
+        h.engine.stop();
+    });
+    it('a profitable run frees the AI: it may then switch to the idlest market', async () => {
+        const h = two_markets();
+        h.engine.start();
+        await wait(250);
+        settleRound(h, 0, [-1, -1]); // run on R_A: -2 -> held
+        await wait(350);
+        expect(symbolsOf(h).slice(2, 4)).toEqual(['R_A', 'R_A']); // still R_A although R_B is idler
+        settleRound(h, 2, [1.43, 1.43]); // run on R_A: -2 + 2.86 = +0.86 -> overall profit
+        await wait(400);
+        expect(symbolsOf(h).slice(4, 6)).toEqual(['R_B', 'R_B']); // switched
+        h.engine.stop();
+    });
+    it('a win that leaves the run still below zero does not free the AI', async () => {
+        const h = two_markets();
+        h.engine.start();
+        await wait(250);
+        settleRound(h, 0, [-1, -1]); // -2
+        await wait(350);
+        settleRound(h, 2, [0.5, -1.5]); // -1: the run is -3, a partial result
+        await wait(350);
+        expect(symbolsOf(h).slice(2)).toEqual(Array(h.conn.buys_().length - 2).fill('R_A'));
+        expect(symbolsOf(h)).not.toContain('R_B');
+        h.engine.stop();
+    });
+    it('a switch starts a NEW run: the next market is held until ITS run is in profit', async () => {
+        const h = two_markets();
+        h.engine.start();
+        await wait(250);
+        settleRound(h, 0, [1.43, 1.43]); // first basket wins: the run is in profit at once
+        await wait(350);
+        expect(symbolsOf(h).slice(2, 4)).toEqual(['R_B', 'R_B']); // free to switch
+        settleRound(h, 2, [-1, -1]); // R_B run: -2 -> held on R_B (R_A is idler now)
+        await wait(350);
+        expect(symbolsOf(h).slice(4, 6)).toEqual(['R_B', 'R_B']);
+        h.engine.stop();
+    });
+    it('with the rule switched off the old behaviour stays: after a loss the AI may switch market', async () => {
+        const h = two_markets({ switch_only_in_profit: false });
+        h.engine.start();
+        await wait(250);
+        settleRound(h, 0, [-1, -1]);
+        await wait(350);
+        expect(symbolsOf(h).slice(2, 4)).toEqual(['R_B', 'R_B']);
+        h.engine.stop();
+    });
+    it('before the first trade the AI is free to take the best market anywhere', async () => {
+        const h = two_markets();
+        h.engine.start();
+        await wait(250);
+        expect(symbolsOf(h)[0]).toBe('R_A'); // the stronger signal
+        h.engine.stop();
     });
 });

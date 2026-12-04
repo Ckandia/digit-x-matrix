@@ -122,6 +122,11 @@ export type TAutoPilotConfig = {
     switch_after_losses?: number;
     /** Switch market when the same market and pair gave no new entry for this many seconds after a loss (default 45). */
     switch_wait_seconds?: number;
+    /**
+     * Market switching needs the current RUN to be in overall profit (default on; false = the old behaviour). The run is every trade made since the AI
+     * arrived on its current market: until that run is above zero the AI stays on the market (it may still change pair on it); once it is, the AI may switch.
+     */
+    switch_only_in_profit?: boolean;
 };
 
 /** The five pairs the AI fires at the same time in pairs-only mode. `signal` = which backend signal triggers it. */
@@ -224,9 +229,12 @@ export const basketStakes = (total: number, legs: TBasketLeg[]): number[] => {
 // scores each from the actual payouts (evaluateBasket), and buys the ONE best that qualifies (chooseBasket), or waits. Baskets are never combined and
 // never assumed profitable: two opposing contracts cost more than either of them pays unless the quotes say otherwise.
 // ---------------------------------------------------------------------------------------------------------------------------------
+/** The market the AI must stay on: the one its current run is trading on, until that run is in overall profit (above zero). null = free to switch. */
+export const marketHold = (run: { symbol: string; profit: number } | null, enabled = true): string | null => (enabled && run && !(run.profit > 0) ? run.symbol : null);
+
 export type TBasketKind = 'digit' | 'only' | 'rise_fall';
 export const BASKET_TWO_SHARES = [0.5, 0.5];
-export const BASKET_KIND_PRIORITY: TBasketKind[] = ['digit', 'only', 'rise_fall']; // tie-break only: the digit basket is the original strategy
+export const BASKET_KIND_PRIORITY: TBasketKind[] = ['only', 'digit', 'rise_fall']; // Only Ups + Only Downs is prioritised, then the digit basket
 export const MIN_BASKET_EDGE = 0; // expected value, as a share of the basket's cost, must be ABOVE this after the real payouts
 const LEG_LABEL: Record<string, string> = { DIGITEVEN: 'Even', DIGITODD: 'Odd', DIGITOVER: 'Over 4', DIGITUNDER: 'Under 5', CALL: 'Rise', PUT: 'Fall', RUNHIGH: 'Only Ups', RUNLOW: 'Only Downs' };
 const LEG_TICKS: Record<string, number> = { DIGITEVEN: 1, DIGITODD: 1, DIGITOVER: 1, DIGITUNDER: 1, CALL: 1, PUT: 1, RUNHIGH: 2, RUNLOW: 2 };
@@ -296,10 +304,15 @@ export const evaluateBasket = (kind: TBasketKind, model: TBasketModel | undefine
     return { ...base, qualifies: true, reason: `expected ${r2(ev) >= 0 ? '+' : ''}${r2(ev).toFixed(2)} (${(ev_pct * 100).toFixed(1)}% of the cost), best ${r2(best).toFixed(2)}, worst ${r2(worst).toFixed(2)}` };
 };
 
-/** The ONE basket to buy: the qualifying basket with the best expected return on its cost (ties: digit, then Only Ups + Only Downs, then Rise + Fall). null = wait. */
+/**
+ * The ONE basket to buy. Only Ups + Only Downs is PRIORITISED: whenever it qualifies (real quotes, can profit, positive expected result, fits the stop loss) it
+ * is the one bought. Otherwise the qualifying basket with the best expected return on its cost (ties: digit, then Rise + Fall). null = wait.
+ */
 export const chooseBasket = <T extends TBasketEval>(evals: T[]): T | null => {
     const ok = evals.filter(e => e.qualifies);
     if (!ok.length) return null;
+    const only = ok.find(e => e.kind === 'only');
+    if (only) return only;
     return [...ok].sort((a, b) => b.ev_pct - a.ev_pct || BASKET_KIND_PRIORITY.indexOf(a.kind) - BASKET_KIND_PRIORITY.indexOf(b.kind))[0];
 };
 
@@ -922,6 +935,8 @@ export class AutoPilotEngine {
     private config: TAutoPilotConfig;
     private step = 1;
     private total_profit = 0;
+    private run: { symbol: string; profit: number } | null = null; // the trades made since the AI arrived on its current market
+    private last_hold_log = 0;
     private running = false;
     private busy = false;
     private lastCandidate: TCandidate | null = null;
@@ -994,6 +1009,8 @@ export class AutoPilotEngine {
         this.last_traded.clear();
         this.last_market = null;
         this.lock = null;
+        this.run = null;
+        this.last_hold_log = 0;
         this.blocked.clear();
         this._emit({ phase: 'started' });
         this._findAndEnter(this.config.stake);
@@ -1045,7 +1062,7 @@ export class AutoPilotEngine {
         const gated = this.config.basket_mode === true ? this.getSnapshots() : applyGate(this.getSnapshots(), this.hooks?.gate?.());
         const allowed = this._allowedTypes();
         const now = Date.now();
-        const found: { candidate: TCandidate; confluence: boolean; idle: number; pair: boolean }[] = [];
+        const found: { candidate: TCandidate; confluence: boolean; idle: number; pair: boolean; only: boolean }[] = [];
         const pairs_only = this.config.pairs_only === true;
         const pair_keys = new Set(this.config.pair_keys ?? ALL_PAIR_KEYS);
         const basket = this.config.basket_mode === true;
@@ -1059,8 +1076,16 @@ export class AutoPilotEngine {
             }
         }
         const lock = this.lock;
+        // MARKET HOLD: the AI may switch market only when the current run is in overall profit. Until then it stays on the market it is trading
+        // (it may still change pair on it once the recovery lock lets go).
+        const hold = this._holdSymbol();
+        if (hold && now - this.last_hold_log > 30_000) {
+            this.last_hold_log = now;
+            this.hooks?.onLog?.('info', this._holdNote().trim());
+        }
         for (const [symbol, snap] of Object.entries(gated)) {
             if (lock && symbol !== lock.symbol) continue;
+            if (hold && symbol !== hold) continue;
             for (const sig of snap.signals) {
                 if (sig.family !== 'run_bias' || !sig.entry) continue;
                 if (sig.contract_type === 'ONETOUCH' || sig.contract_type === 'NOTOUCH') continue; // Touch / No Touch are not traded by the AI
@@ -1123,6 +1148,7 @@ export class AutoPilotEngine {
                     pair: !!second,
                     confluence: sig.confluence === true,
                     idle: now - (this.last_traded.get(symbol) ?? 0), // how long this market has not been traded: a market never traded is the idlest
+                    only: (sig as { basket_kind?: string }).basket_kind === 'only', // Only Ups + Only Downs is prioritised
                 });
             }
         }
@@ -1131,7 +1157,7 @@ export class AutoPilotEngine {
         // goes first, then a PAIR (the digit sequence favours two contracts at once), then the market traded LEAST recently, and only then
         // the strongest bias. The strongest bias alone kept picking the same market, because a market's bias changes slowly.
         const best_first = (this.config.min_confidence ?? 0) > 0; // quality gate on: the strongest measured signal goes first
-        found.sort((a, b) => (best_first ? b.candidate.confidence - a.candidate.confidence : 0) || Number(b.confluence) - Number(a.confluence) || Number(b.pair) - Number(a.pair) || b.idle - a.idle || b.candidate.confidence - a.candidate.confidence);
+        found.sort((a, b) => Number(b.only) - Number(a.only) || (best_first ? b.candidate.confidence - a.candidate.confidence : 0) || Number(b.confluence) - Number(a.confluence) || Number(b.pair) - Number(a.pair) || b.idle - a.idle || b.candidate.confidence - a.candidate.confidence);
         return found[0].candidate;
     }
 
@@ -1194,6 +1220,21 @@ export class AutoPilotEngine {
         this._findAndEnter(this.waiting.stake, this.waiting.tag);
     }
 
+    /** A trade was placed on `symbol`: the first trade after the AI arrives on a market starts a new run there (profit 0). */
+    private _noteRunTrade(symbol: string) {
+        if (!this.run || this.run.symbol !== symbol) this.run = { symbol, profit: 0 };
+    }
+
+    /** The market the AI is not allowed to leave yet (its current run is not in overall profit), or null. */
+    private _holdSymbol(): string | null {
+        return marketHold(this.run, this.config.switch_only_in_profit !== false);
+    }
+
+    private _holdNote(): string {
+        const hold = this._holdSymbol();
+        return hold && this.run ? ` Staying on ${hold}: this run is ${this.run.profit.toFixed(2)} ${this.currency}, the AI may switch market only when the run is in overall profit.` : '';
+    }
+
     /** After a loss: keep the AI on this market and pair, or release it once this market has lost switch_after_losses times in a row. */
     private _holdMarket(candidate: TCandidate) {
         if (this.config.stay_on_market !== true) return;
@@ -1239,8 +1280,9 @@ export class AutoPilotEngine {
                     // Say WHY nothing is being bought, so a silent AI is never a mystery (an old backend, no direction, a locked market ...).
                     const why = basketDiagnosis(this.getSnapshots() as Record<string, { signals: unknown[] }>, this.config);
                     const lock = this.lock ? ` Recovering on ${this.lock.symbol}: only that market and pair may be bought (switch after ${this.config.switch_wait_seconds ?? DEFAULT_SWITCH_WAIT_SECONDS}s without an entry).` : '';
-                    this.hooks?.onLog?.(/OLD version|no digit-pair signals at all/.test(why) ? 'error' : 'info', `Not buying yet: ${why}${lock}`);
-                    this._emit({ phase: 'waiting', reason: `${why}${lock}` });
+                    const stay = this._holdNote();
+                    this.hooks?.onLog?.(/OLD version|no digit-pair signals at all/.test(why) ? 'error' : 'info', `Not buying yet: ${why}${lock}${stay}`);
+                    this._emit({ phase: 'waiting', reason: `${why}${lock}${stay}` });
                 } else this._emit({ phase: 'waiting', reason: 'waiting for the backend to signal an entry (3 or more ticks in a row in favour of a contract)' });
             }
             this.poll_timer = setTimeout(() => this._findAndEnter(stake, tag), SIGNAL_POLL_MS);
@@ -1787,6 +1829,7 @@ export class AutoPilotEngine {
     }
 
     private _watch(candidate: TCandidate, stake: number, contract_id: string, duration: number, pair?: TPair) {
+        this._noteRunTrade(candidate.symbol);
         const entry_step = this.step;
         const entry_tag = this.entry_tag;
         // Deriv validates contract_id as an integer; ids from Deriv are numbers, so a stringified one is turned back into a number.
@@ -1819,6 +1862,7 @@ export class AutoPilotEngine {
                 });
             }
             this.total_profit = Number((this.total_profit + profit).toFixed(2));
+            if (this.run && this.run.symbol === candidate.symbol) this.run.profit = Number((this.run.profit + profit).toFixed(2));
             this.trade_count += 1;
 
             const bought = Number(contract.buy_price ?? stake);

@@ -29,3 +29,24 @@ src/pages/bulk-trader/autoPilotEngine.ts, AiAgentPanel.tsx, analysis-types.ts, _
 * The old three-contract builder (`basketSetup`) is kept but marked deprecated and is not used for buying. An OLD backend + this app buys nothing (the AI says so).
 * New backend required: deploy `backend/` (check `/health` shows `basket_api: 3`).
 * Pre-existing, untouched: 2 failing tests in `ai-runtime.spec.tsx` (stale mock) and 2 type errors in `RunBiasCard.tsx`.
+
+---
+
+# Update: switch market only in overall profit, and Only Ups + Only Downs first
+
+## 1. The AI may switch market only when its current run is in overall profit
+* A **run** = every trade made since the AI arrived on its current market (for example Volatility 10 (1s)). Its profit is the sum of the results of all contracts on that market.
+* Until the run is **above zero** the AI stays on that market (break-even is not a profit). It may still change pair on the market once the recovery lock lets go, but it never leaves the market.
+  Once the run is in overall profit the AI may switch to the best market again, and the next market starts a NEW run at zero.
+* Before the first trade there is no run, so the AI picks the best market anywhere. The stop loss and take profit still end the session as before.
+* This is a separate layer on top of the existing recovery lock; the lock, the 1.5x Martingale and the stake ladder are untouched.
+* It is on by default. Setting `switch_only_in_profit: false` in the AI config restores the old switching rules (the old lock tests run with it off).
+* While held, the AI logs (at most every 30 s): "Staying on <market>: this run is <profit>, the AI may switch market only when the run is in overall profit."
+* Trade-off to know: if the held market goes quiet, the AI waits on it instead of moving to a market with signals.
+
+## 2. Only Ups + Only Downs is prioritised
+* Whenever the Only Ups + Only Downs basket qualifies on the real quotes (it can profit, has a positive expected result, fits the stop loss) it is the basket bought, even if the digit basket has a higher expected return.
+* Across markets, a market with an Only Ups + Only Downs candidate is looked at first. If it does not qualify, the AI falls back to the best of the others (digit, then Rise + Fall) or waits.
+* "Prioritise" does not lower the bar: Only Ups + Only Downs is still only bought when real prices say it can profit, so it may often not qualify.
+
+Files changed in this update: src/pages/bulk-trader/autoPilotEngine.ts, AiAgentPanel.tsx (note text), __tests__/basket.spec.ts, __tests__/stay-on-market.spec.ts (runs its lock tests with the new rule off).
