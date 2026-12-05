@@ -57,9 +57,7 @@ const make = (signals: Record<string, unknown[]>, cfg: Partial<TAutoPilotConfig>
     const logs: string[] = [];
     const snapshots: TSnapshotMap = {};
     for (const [symbol, list] of Object.entries(signals)) snapshots[symbol] = { stats: {} as never, signals: list as never };
-    // These tests cover the recovery LOCK (switch after N losses / after a wait / after a win). The separate rule "switch market only when the current run is in
-    // overall profit" would keep the AI on a losing market, so it is switched off here; it has its own tests in basket.spec.ts.
-    const engine = new AutoPilotEngine(conn as never, 'USD', { ...base, switch_only_in_profit: false, ...cfg }, () => snapshots, () => undefined, undefined, { onLog: (_k: string, m: string) => logs.push(m) } as never);
+    const engine = new AutoPilotEngine(conn as never, 'USD', { ...base, ...cfg }, () => snapshots, () => undefined, undefined, { onLog: (_k: string, m: string) => logs.push(m) } as never);
     return { conn, engine, snapshots, logs };
 };
 

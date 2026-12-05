@@ -88,14 +88,6 @@ export type TDigitSignal = {
     basket_entry?: boolean;
     /** Basket bases only: which of the 16 setups this signal is (null = no chart direction). The AI checks it against its own table. */
     basket_setup?: number | null;
-    /** Two-contract baskets: which kind this live candidate is (digit / only / rise_fall) and its EXACTLY two contracts. The AI prices them and buys ONE or waits. */
-    basket_kind?: 'digit' | 'only' | 'rise_fall';
-    basket_legs?: string[];
-    /** The market's odds the AI scores the basket with (digit shares, 2-tick and 1-tick direction odds). */
-    basket_model?: { kind: 'digit' | 'only' | 'rise_fall'; p_digit?: number[]; p_uu?: number; p_dd?: number; p_up?: number; p_down?: number; p_flat?: number; windows?: number; steps?: number };
-    ranked_combo?: { key: string; votes: number; digits: number[]; top3: number[] };
-    /** Set when the market's decimal precision is unverified or inconsistent: this digit-based signal is not tradable. */
-    precision_blocked?: string;
     /** Rise / Only Ups need a bullish chart, Fall / Only Downs a bearish one; basket signals carry the chart direction here. */
     momentum?: boolean;
     trend?: string;
@@ -135,8 +127,6 @@ export type TSymbolSnapshot = {
     pairs?: TPairScan;
     /** The backend's run bias: how often 3+ ticks in a row favoured each contract (see backend/src/runBias.js). */
     run_bias?: TRunBias;
-    /** The one authoritative decimal precision of this market (see backend getPrecision). ok = false blocks every digit-based entry. */
-    precision?: { dp: number; source: 'deriv' | 'fallback'; inferred: number | null; ok: boolean; reason: string | null };
 };
 
 export type TRunBiasRow = {

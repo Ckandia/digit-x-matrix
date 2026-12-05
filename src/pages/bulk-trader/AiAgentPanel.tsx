@@ -645,7 +645,7 @@ const AiAgentPanel = ({
                                 onChange={e => config && setConfig({ ...config, basket_mode: e.target.checked, basket_keys: config.basket_keys ?? ALL_BASKET_KEYS })}
                             />{' '}
                             <strong>{localize('2-contract basket: buy exactly two contracts at the same time')}</strong>{' '}
-                            <InfoNote text={localize('The AI considers three kinds of two-contract basket and buys ONE, or waits: (1) a digit basket (Even + Under 5, Odd + Over 4, Even + Over 4 or Odd + Under 5), chosen from the 1st, 2nd and 3rd most frequent digits (at least 2 of them must belong to the same combination); (2) Only Ups + Only Downs; (3) Rise + Fall. Only Ups + Only Downs is PRIORITISED: whenever it qualifies it is the basket bought. Both contracts are bought in the same tick with the stake split 50/50. Before buying, the AI prices both contracts with real quotes and only buys a basket that can make a profit at those prices, has a positive expected result and fits in the stop loss; two opposing contracts never guarantee a profit. The Martingale / recovery steps are unchanged and use the whole basket (both contracts together) as one trade. The AI switches market only when its current run on a market is in overall profit; until then it stays on that market.')} />
+                            <InfoNote text={localize('A basket is EXACTLY TWO contracts, bought in the same tick with the total stake split 50/50 (the stake is the total of the two). The AI weighs three kinds of basket and buys at most ONE, or waits: the digit basket the ranked digits select (the 1st, 2nd and 3rd most frequent digits are evaluated in order: leading digits 2, 4, 6 give Even + Under 5 because 2 and 4 qualify for both), Only Ups + Only Downs (2 ticks each), or Rise + Fall. It prices both contracts of each candidate with Deriv, then checks the real prices and payouts against how often each outcome happened on that market: a basket is bought only if its expected result is not negative, both contracts did not lose together too often, a single win pays more than both contracts cost (Only Ups + Only Downs and Rise + Fall cannot both win), and the combined loss fits inside the stop loss. Buying opposite contracts does not guarantee a profit: Rise + Fall pays about 1.95 on a 2.00 cost, so it is turned down. Digit baskets are blocked when a market precision is unknown or inconsistent. All the contracts are priced first and bought together, so there is never a half basket by design. Martingale: both lose = total x1.5, one pays but the net is negative = same total, net profit = back to the base total (unchanged). Overrides Pairs only and the contract families while on.')} />
                         </label>
                         {config?.basket_mode === true &&
                             BASKET_BASES.map(base => (
@@ -664,6 +664,18 @@ const AiAgentPanel = ({
                                     {localize(base.label)} ({localize('blind spot')} {base.blind})
                                 </label>
                             ))}
+                        {config?.basket_mode === true && (
+                            <label style={{ display: 'block', marginLeft: 18 }}>
+                                <input
+                                    type='checkbox'
+                                    checked={false}
+                                    disabled
+                                    readOnly
+                                />{' '}
+                                <strong>{localize('Cover contract: Differs (off: a basket is exactly two contracts)')}</strong>{' '}
+                                <InfoNote text={localize('A 4th contract in the basket: Differs from the least frequent digit (stakes 35/35/15/15 with Only Ups / Downs, 30/30/25/15 with Rise / Fall). It wins about 9 times in 10 but pays only a few percent, so it softens a losing basket instead of turning it into a win. Because it usually returns something, a losing basket then counts as a partial loss and the total stake stays the same instead of growing x1.5. It does not change the odds: every contract still has a negative expected value.')} />
+                            </label>
+                        )}
                     </div>
                     <div className='ai-agent-panel__hint'>
                         <label style={{ display: 'block' }}>
@@ -704,6 +716,30 @@ const AiAgentPanel = ({
                             />{' '}
                             <strong>{localize('After a loss, recover on the same market and pair')}</strong>{' '}
                             <InfoNote text={localize('Off: the AI prefers the market traded least recently, so after a loss it moves to another market and contract. On: it stays on the same market and pair and switches only after the number of losses in a row, or the seconds without an entry, set below. A win frees it to pick any market again.')} />
+                        </label>
+                    </div>
+                    <div className='ai-agent-panel__hint'>
+                        <label style={{ display: 'block' }}>
+                            <input
+                                type='checkbox'
+                                checked={config?.switch_only_in_profit === true}
+                                disabled={!config || status === 'connecting'}
+                                onChange={e => config && setConfig({ ...config, switch_only_in_profit: e.target.checked })}
+                            />{' '}
+                            <strong>{localize('Switch market only when the runs on the current market are in overall profit')}</strong>{' '}
+                            <InfoNote text={localize('On: the AI stays on the market it is trading (for example Volatility 10 (1s)) until the runs it has made on that market are in overall profit, meaning the net result since it started there is above zero. While they are at zero or below it takes only that market\'s entries, however long that takes, and neither the recovery wait nor the number of losses can move it. When they are in profit it may switch to the best entry on any market, and the new market starts its own count. The stop loss and take profit still end the session as before. Off: the AI follows the best entry on any market (the older behaviour).')} />
+                        </label>
+                    </div>
+                    <div className='ai-agent-panel__hint'>
+                        <label style={{ display: 'block' }}>
+                            <input
+                                type='checkbox'
+                                checked={config?.prioritise_only_ups_downs === true}
+                                disabled={!config || status === 'connecting' || config.basket_mode !== true}
+                                onChange={e => config && setConfig({ ...config, prioritise_only_ups_downs: e.target.checked })}
+                            />{' '}
+                            <strong>{localize('Prioritise the Only Ups + Only Downs basket')}</strong>{' '}
+                            <InfoNote text={localize('Basket mode: of the baskets that qualify, Only Ups + Only Downs is bought first, then the digit basket, then Rise + Fall. It still has to qualify: both contracts are priced with Deriv, a single win must pay more than both contracts cost, and its expected result on that market must not be negative. Off: the qualifying basket with the best expected result is bought.')} />
                         </label>
                     </div>
                     <div className='ai-agent-panel__hint'>
