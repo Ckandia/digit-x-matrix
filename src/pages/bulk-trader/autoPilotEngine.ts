@@ -127,6 +127,11 @@ export type TAutoPilotConfig = {
      * arrived on its current market: until that run is above zero the AI stays on the market (it may still change pair on it); once it is, the AI may switch.
      */
     switch_only_in_profit?: boolean;
+    /**
+     * Baskets only (default on): ANY basket that ends in a net loss triggers the martingale (total stake x martingale_multiplier for the next basket), not only a full
+     * sweep. false = the old rule: a partial loss (some contracts paid but the net is negative) leaves the total stake flat and only a full sweep multiplies it.
+     */
+    martingale_on_any_loss?: boolean;
 };
 
 /** The five pairs the AI fires at the same time in pairs-only mode. `signal` = which backend signal triggers it. */
@@ -1802,25 +1807,26 @@ export class AutoPilotEngine {
             return;
         }
         this._holdMarket(candidate); // a net loss is recovered on the same market and pair (if enabled)
-        if ((pair.returned ?? 0) > 0) {
-            // Partial loss: some contracts paid but the net is negative. The total stake stays flat.
+        const partial = (pair.returned ?? 0) > 0; // some contracts paid but the net is still negative
+        if (partial && this.config.martingale_on_any_loss === false) {
+            // Old rule (martingale_on_any_loss: false): a partial loss leaves the total stake flat.
             this.hooks?.onLog?.('info', `Partial loss (${pair.returned} of ${pair.legs} contracts paid, net ${net_profit.toFixed(2)}): total stake stays at ${intended}.`);
             this._findAndEnter(intended);
             return;
         }
-        // Full sweep: every contract returned nothing. Total stake x multiplier for the next signal.
+        // A basket that ended in a net loss (a full sweep, or a partial result whose net is negative): total stake x multiplier for the next signal.
         const mult = Math.max(1, this.config.martingale_multiplier ?? DEFAULT_LOSS_MULTIPLIER);
         const max_steps = Math.max(1, Math.floor(this.config.max_steps ?? 4));
         const next = Number((intended * mult).toFixed(2));
         const room = Math.abs(this.config.stop_loss) + this.total_profit;
         if (this.step >= max_steps) {
-            this.hooks?.onLog?.('info', `${this.step} full-sweep losses in a row: the ladder is full, total stake goes back to the base ${base}.`);
+            this.hooks?.onLog?.('info', `${this.step} ${partial ? 'basket' : 'full-sweep'} losses in a row: the ladder is full, total stake goes back to the base ${base}.`);
             this.lock = null;
         } else if (next > room) {
             this.hooks?.onLog?.('info', `Next total stake ${next} is more than the stop loss still allows (${room.toFixed(2)}): back to the base ${base}.`);
         } else {
             this.step += 1;
-            this.hooks?.onLog?.('info', `Full sweep (all ${pair.legs} contracts returned 0): total stake x${mult} -> ${next} (step ${this.step} of ${max_steps}).`);
+            this.hooks?.onLog?.('info', partial ? `Basket lost ${Math.abs(net_profit).toFixed(2)} (${pair.returned} of ${pair.legs} contracts paid): total stake x${mult} -> ${next} (step ${this.step} of ${max_steps}).` : `Full sweep (all ${pair.legs} contracts returned 0): total stake x${mult} -> ${next} (step ${this.step} of ${max_steps}).`);
             this._findAndEnter(next, 'recovery');
             return;
         }

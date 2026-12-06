@@ -600,13 +600,68 @@ describe('two-contract baskets: partial purchases, settlement and the unchanged 
         expect(buyStakes(h, 2, 2)).toEqual([1.5, 1.5]); // total 3 = 2 x 1.5
         h.engine.stop();
     });
-    it('one contract pays but the net is a loss (Even paid 0.95, Under 5 lost 1): the total stake stays flat', async () => {
+    it('one contract pays but the net is a loss (Even paid 0.95, Under 5 lost 1): the martingale triggers, total stake x1.5', async () => {
         const h = two([DIGIT()]);
         h.engine.start();
         await wait(200);
-        settleRound(h, 0, [0.95, -1]); // net -0.05
+        settleRound(h, 0, [0.95, -1]); // net -0.05: a loss for the basket
+        await wait(300);
+        expect(buyStakes(h, 2, 2)).toEqual([1.5, 1.5]); // total 3 = 2 x 1.5
+        expect(h.logs.some(l => /Basket lost 0\.05 \(1 of 2 contracts paid\): total stake x1\.5 -> 3 \(step 2 of 5\)/.test(l))).toBe(true);
+        h.engine.stop();
+    });
+    it('every net loss steps the ladder (partial or full sweep), and a net profit goes back to the base', async () => {
+        const h = two([DIGIT()]);
+        h.engine.start();
+        await wait(200);
+        settleRound(h, 0, [0.95, -1]); // partial loss: 2 -> 3
+        await wait(300);
+        expect(buyStakes(h, 2, 2)).toEqual([1.5, 1.5]);
+        settleRound(h, 2, [-1.5, -1.5]); // full sweep: 3 -> 4.5
+        await wait(300);
+        expect(buyStakes(h, 4, 2)).toEqual([2.25, 2.25]);
+        settleRound(h, 4, [2.14, -2.25]); // partial loss: 4.5 -> 6.75
+        await wait(300);
+        expect(buyStakes(h, 6, 2)).toEqual([3.38, 3.37]);
+        settleRound(h, 6, [3.2, 3.2]); // net profit: back to the base total 2
+        await wait(300);
+        expect(buyStakes(h, 8, 2)).toEqual([1, 1]);
+        h.engine.stop();
+    });
+    it('partial losses respect the step limit: when the ladder is full the total goes back to the base', async () => {
+        const h = two([DIGIT()], { max_steps: 2 });
+        h.engine.start();
+        await wait(200);
+        settleRound(h, 0, [0.95, -1]); // step 1 -> 2: total 3
+        await wait(300);
+        expect(buyStakes(h, 2, 2)).toEqual([1.5, 1.5]);
+        settleRound(h, 2, [1.4, -1.5]); // another partial loss at the last step: back to the base
+        await wait(300);
+        expect(buyStakes(h, 4, 2)).toEqual([1, 1]);
+        expect(h.logs.some(l => /2 basket losses in a row: the ladder is full/.test(l))).toBe(true);
+        h.engine.stop();
+    });
+    it('partial losses never raise the total beyond what the stop loss still allows', async () => {
+        const h = two([DIGIT()], { stop_loss: 2.5 });
+        h.engine.start();
+        await wait(200);
+        settleRound(h, 0, [0.95, -1]); // net -0.05: next total 3 is more than the 2.45 the stop loss still allows
         await wait(300);
         expect(buyStakes(h, 2, 2)).toEqual([1, 1]);
+        expect(h.logs.some(l => /more than the stop loss still allows/.test(l))).toBe(true);
+        h.engine.stop();
+    });
+    it('martingale_on_any_loss: false keeps the old rule: a partial loss leaves the total flat, only a full sweep multiplies it', async () => {
+        const h = two([DIGIT()], { martingale_on_any_loss: false });
+        h.engine.start();
+        await wait(200);
+        settleRound(h, 0, [0.95, -1]);
+        await wait(300);
+        expect(buyStakes(h, 2, 2)).toEqual([1, 1]);
+        expect(h.logs.some(l => /Partial loss \(1 of 2 contracts paid.*total stake stays at 2/.test(l))).toBe(true);
+        settleRound(h, 2, [-1, -1]);
+        await wait(300);
+        expect(buyStakes(h, 4, 2)).toEqual([1.5, 1.5]);
         h.engine.stop();
     });
     it('both pay: a net profit goes back to the base total', async () => {

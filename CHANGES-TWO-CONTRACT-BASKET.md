@@ -50,3 +50,15 @@ src/pages/bulk-trader/autoPilotEngine.ts, AiAgentPanel.tsx, analysis-types.ts, _
 * "Prioritise" does not lower the bar: Only Ups + Only Downs is still only bought when real prices say it can profit, so it may often not qualify.
 
 Files changed in this update: src/pages/bulk-trader/autoPilotEngine.ts, AiAgentPanel.tsx (note text), __tests__/basket.spec.ts, __tests__/stay-on-market.spec.ts (runs its lock tests with the new rule off).
+
+---
+
+# Update: any basket that ends in a net loss triggers the martingale
+
+* Before: only a **full sweep** (every contract of the basket paid nothing) multiplied the total stake. A **partial loss** (one contract paid but the basket's net was still negative, e.g. Even +0.95 and Under 5 -1 = -0.05) left the total stake flat. With two-contract baskets that partial case is common.
+* Now: **any basket whose net result is below zero** multiplies the total stake for the next basket (x1.5 by default, `martingale_multiplier`). A net profit or break-even still goes back to the base stake.
+* Unchanged: the multiplier, the step limit (`max_steps`: when the ladder is full the total goes back to the base), the stop-loss cap (a next total above what the stop loss still allows goes back to the base), the recovery lock, stop-loss / take-profit.
+* On by default. Setting `martingale_on_any_loss: false` in the AI config restores the old rule (partial loss = flat stake).
+* Risk to know: small partial losses now climb the ladder too, so the stake can reach the step limit after a few small losses in a row, even though each of them lost little. The step limit and the stop-loss cap are what bound it.
+
+Files changed in this update: src/pages/bulk-trader/autoPilotEngine.ts (`_basketNext` and one config option), AiAgentPanel.tsx (note text), __tests__/basket.spec.ts.
