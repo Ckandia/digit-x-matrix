@@ -127,6 +127,24 @@ export type TSymbolSnapshot = {
     pairs?: TPairScan;
     /** The backend's run bias: how often 3+ ticks in a row favoured each contract (see backend/src/runBias.js). */
     run_bias?: TRunBias;
+    /** What the baskets track on this market (backend basketTrack): most / least appearing digit, Even / Odd %, volatility and the digit basket they give. */
+    basket_track?: TBasketTrack;
+};
+
+export type TBasketTrack = {
+    digits_ok: boolean;
+    most?: { digit: number; pct: number };
+    least?: { digit: number; pct: number };
+    size?: 'over4' | 'under5';
+    parity?: 'even' | 'odd';
+    even_pct?: number;
+    odd_pct?: number;
+    key?: string;
+    label?: string;
+    volatility: number | null;
+    only_up: number | null;
+    only_down: number | null;
+    windows: number;
 };
 
 export type TRunBiasRow = {
@@ -147,10 +165,7 @@ export type TDigitRank = { digit: number; count: number; pct: number };
 export type TDigitContract = { label: string; support: number; supporting: number[]; share: number; favoured: boolean; strength: number };
 /** The backend's digit frequency for one market: 1st / 2nd / 3rd most and the least frequent digit, and what they say about Even / Odd / Over 4 / Under 5. */
 export type TDigitFrequency = { n: number; counts: number[]; pct: number[]; first: TDigitRank; second: TDigitRank; third: TDigitRank; least: TDigitRank; key_digits: number[]; contracts: Record<string, TDigitContract> };
-export type TRunBias = {
-    /** The simple signals' numbers: digit frequency (shares per contract, key digits) and volatility (recent vs window average). */
-    volatility?: { recent: number; average: number; ratio: number };
-    precision_ok?: boolean; digits?: TDigitFrequency; n: number; min_run: number; pairs?: (Omit<TRunBiasRow, 'contract_type'> & { types: string[] })[]; /** Decimal places this market really prints, read from its own prices. */ decimals?: number; reported_decimals?: number; rows: TRunBiasRow[] };
+export type TRunBias = { digits?: TDigitFrequency; n: number; min_run: number; pairs?: (Omit<TRunBiasRow, 'contract_type'> & { types: string[] })[]; /** Decimal places this market really prints, read from its own prices. */ decimals?: number; reported_decimals?: number; rows: TRunBiasRow[] };
 
 export type TSnapshotMap = Record<string, TSymbolSnapshot>;
 

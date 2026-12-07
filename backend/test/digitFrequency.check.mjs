@@ -1,6 +1,7 @@
 // Pure checks for the digit frequency. Run: npm run check:digits
 import assert from 'node:assert/strict';
-import { preferredBase, digitFrequency, DIGIT_MIN_SUPPORT } from '../src/digitFrequency.js';
+import { preferredBase, digitFrequency, DIGIT_MIN_SUPPORT, BASE_OF_DIGIT } from '../src/digitFrequency.js';
+import { basketTrack, simpleBasketSignals } from '../src/runBias.js';
 import { computeRunBias, computeRunSignals, classifyDirection, basketFor } from '../src/runBias.js';
 
 const rep = (d, k) => new Array(k).fill(d);
@@ -65,6 +66,50 @@ assert.equal(c.contracts.even.support, 3, '2 and 4 are even, and the rare odd di
 assert.equal(c.contracts.even.supporting.includes(7), true);
 assert.equal(digitFrequency([]), null);
 
+// ---- WHICH DIGIT BASKET: the RANKED digits decide, in order (1st, 2nd, 3rd most frequent). Every digit belongs to exactly one of the four baskets.
+{
+    const pick = (...lead) => preferredBase({ ranked: [...lead, ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].filter(d => !lead.includes(d))] });
+    assert.equal(pick(2, 4, 6).key, 'even_under5', "the owner's example: leading digits 2, 4, 6 -> Even + Under 5 (2 and 4 qualify for both)");
+    assert.match(pick(2, 4, 6).reason, /leading digits 2, 4, 6: 2 and 4 qualify for Even \+ Under 5 \(2 of 3\)/);
+    assert.equal(pick(6, 2, 4).key, 'even_under5', 'the basket holding most of the leading digits wins even when the 1st digit is in another one');
+    assert.equal(pick(5, 7, 9).key, 'odd_over4');
+    assert.equal(pick(6, 8, 0).key, 'even_over4');
+    assert.equal(pick(1, 3, 8).key, 'odd_under5');
+    assert.equal(pick(6, 1, 5).key, 'even_over4', 'all three point to different baskets: the 1st digit (6) decides');
+    assert.equal(pick(1, 6, 5).key, 'odd_under5', 'all three point to different baskets: the 1st digit (1) decides');
+    assert.equal(pick(5, 1, 6).key, 'odd_over4');
+    assert.match(pick(6, 1, 5).reason, /highest-ranked digit decides/);
+    const p = pick(2, 4, 6);
+    assert.deepEqual([p.parity, p.size], ['even', 'under5']);
+    assert.deepEqual(p.leading, [2, 4, 6]);
+    assert.equal(preferredBase(null), null);
+    assert.equal(preferredBase({ ranked: [1, 2] }), null);
+    // the four baskets partition the digits: every digit is in exactly one
+    const seen = new Set();
+    for (let d = 0; d <= 9; d++) { assert.ok(BASE_OF_DIGIT[d], `digit ${d}`); seen.add(BASE_OF_DIGIT[d]); }
+    assert.equal(seen.size, 4);
+    assert.deepEqual(Object.entries(BASE_OF_DIGIT).filter(([, k]) => k === 'even_under5').map(([d]) => Number(d)), [0, 2, 4]);
+    assert.deepEqual(Object.entries(BASE_OF_DIGIT).filter(([, k]) => k === 'odd_over4').map(([d]) => Number(d)), [5, 7, 9]);
+    assert.deepEqual(Object.entries(BASE_OF_DIGIT).filter(([, k]) => k === 'even_over4').map(([d]) => Number(d)), [6, 8]);
+    assert.deepEqual(Object.entries(BASE_OF_DIGIT).filter(([, k]) => k === 'odd_under5').map(([d]) => Number(d)), [1, 3]);
+    // it is NOT the independent supports: here Even and Over 4 each have more support than Odd / Under 5, but the leading digits 1, 3, 8 select Odd + Under 5
+    const f = digitFrequency([...rep(1, 30), ...rep(3, 28), ...rep(8, 26), ...rep(2, 12), ...rep(4, 10), ...rep(6, 9), ...rep(9, 8), ...rep(5, 7), ...rep(7, 6), ...rep(0, 5)]);
+    assert.equal(preferredBase(f).key, 'odd_under5');
+    // random windows: always one of the four, always built from the leading digits, never the least frequent digit
+    let seed = 99;
+    const rnd = () => ((seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296);
+    for (let w = 0; w < 2000; w++) {
+        const q = digitFrequency(Array.from({ length: 300 }, () => Math.floor(rnd() * 10)));
+        const b = preferredBase(q);
+        assert.ok(['even_under5', 'odd_over4', 'even_over4', 'odd_under5'].includes(b.key));
+        assert.deepEqual(b.leading, q.ranked.slice(0, 3));
+        assert.ok(b.digits.every(d => b.leading.includes(d) && BASE_OF_DIGIT[d] === b.key), 'the basket is made of its own leading digits');
+        const counts = {};
+        for (const d of b.leading) counts[BASE_OF_DIGIT[d]] = (counts[BASE_OF_DIGIT[d]] ?? 0) + 1;
+        assert.equal(counts[b.key], Math.max(...Object.values(counts)), 'it holds the most leading digits');
+    }
+}
+
 // ---- the scan carries it, and the gate follows it
 const price = (cents, d) => Math.floor(cents / 10) * 10 + d; // a price whose last cent-digit is d
 const series = digits => {
@@ -94,7 +139,7 @@ const forced = (even, under5) => {
     const x = JSON.parse(JSON.stringify(pairScan));
     x.digits.contracts.even.favoured = even;
     x.digits.contracts.under5.favoured = under5;
-    return computeRunSignals(x, 'T').some(sg => sg.entry && sg.pair_key === 'even_under5' && !sg.single_basket);
+    return computeRunSignals(x, 'T').some(sg => sg.entry && sg.pair_key === 'even_under5' && !sg.basket_kind);
 };
 assert.equal(forced(true, true), true, 'Even + Under 5 fires when the frequency favours both legs');
 assert.equal(forced(true, false), false, 'Even + Under 5 needs the frequency to favour Under 5 as well');
@@ -133,37 +178,92 @@ for (const t of ['bullish', 'bearish', 'none']) for (const st of ['uuuuuu', 'ddd
     if (r.direction) assert.equal(r.direction, t, 'the direction is always the confirmed trend side: a bullish reading never picks a bearish contract');
     assert.equal(r.momentum, r.klass.startsWith('strong'), 'strong = momentum (Only Ups/Downs), moderate = drift (Rise/Fall)');
 }
-const withDir = (trend, steps, mutate = () => {}) => {
-    const x = JSON.parse(JSON.stringify(pairScan));
-    x.digits.contracts.even.favoured = true;
-    x.digits.contracts.under5.favoured = true;
-    x.trend = trend;
-    x.direction_info = dir(trend, steps);
-    x.direction = x.direction_info.direction;
-    mutate(x);
-    return computeRunSignals(x, 'T').find(sg => sg.entry && sg.pair_key === 'even_under5' && !sg.single_basket);
-};
-const noDir = withDir('none', 'uuuuuu');
-assert.ok(noDir, 'the digit pair still fires with no confirmed trend');
-assert.equal(noDir.basket_entry, false, 'but NO DIRECTION means no basket: the third contract is mandatory');
-assert.equal(noDir.basket_setup, null);
-assert.match(noDir.basket_reject, /^NO DIRECTION: no confirmed trend/);
-assert.equal(noDir.basket_direction, undefined, 'no invented direction');
-const strongB = withDir('bullish', 'ddduuuu');
-assert.equal(strongB.basket_entry, true);
-assert.equal(strongB.momentum, true);
-assert.equal(strongB.basket.third, 'RUNHIGH', 'strong bullish momentum = Only Ups');
-assert.equal(strongB.basket_setup, basketFor('even_under5', 'bullish', true).number);
-assert.equal(strongB.audit.direction_class, 'strong_bullish');
-assert.equal(strongB.audit.third, 'RUNHIGH');
-assert.deepEqual(strongB.audit.last5_moves, dir('bullish', 'ddduuuu').moves);
-const moderateB = withDir('bearish', 'duddud');
-assert.equal(moderateB.basket.third, 'PUT', 'moderate bearish trend = Fall');
-assert.equal(moderateB.momentum, false);
-assert.equal(withDir('bullish', 'dddduu').basket_entry, false, 'conflicting trend and moves = no basket');
-assert.equal(withDir('bearish', 'ddduuu')?.basket.third ?? null, null, 'a bearish trend with rising moves picks neither Fall nor Rise');
-assert.equal(strongB.cover_digit, pairScan.digits.least.digit, 'the basket signal names the least frequent digit for the optional Differs cover');
-assert.ok(Number.isInteger(strongB.cover_digit) && strongB.cover_digit >= 0 && strongB.cover_digit <= 9);
+// ---- WHAT THE BASKETS TRACK (no entry filters): Over / Under from the most and least appearing digit, Even / Odd from the high % and low %
+{
+    const track = counts => basketTrack({ digits: digitFrequency(counts.flatMap((c, d) => rep(d, c))), directional: { only_up: 0.3, only_down: 0.25, windows2: 200 } });
+    // most appearing 7 (over), least appearing 2 (under): they agree -> Over 4 with 3 points; Odd has the high % (60 v 40)
+    let t = track([8, 10, 4, 10, 9, 10, 9, 20, 10, 10]);
+    assert.equal(t.most.digit, 7);
+    assert.equal(t.least.digit, 2);
+    assert.equal(t.size, 'over4');
+    assert.equal(t.size_score, 3);
+    assert.equal(t.parity, 'odd');
+    assert.equal(t.key, 'odd_over4');
+    assert.equal(t.label, 'Odd + Over 4');
+    assert.equal(t.even_pct, 40);
+    assert.equal(t.odd_pct, 60);
+    // most 7 (over) and least 8 (also over): the most appearing digit counts 2 for Over, the least appearing 1 for Under -> Over 4 with 2 points
+    t = track([10, 10, 10, 10, 10, 10, 10, 20, 2, 8]);
+    assert.equal(t.least.digit, 8);
+    assert.equal(t.size, 'over4');
+    assert.equal(t.size_score, 2);
+    // most 3 (under), least 6 (over): they agree -> Under 5; Even has the high %
+    t = track([14, 8, 14, 20, 14, 8, 2, 8, 8, 4]);
+    assert.equal(t.most.digit, 3);
+    assert.equal(t.least.digit, 6);
+    assert.equal(t.size, 'under5');
+    assert.equal(t.parity, 'even'); // 0,2,4,6,8 = 14+14+14+2+8 = 52 v 48
+    assert.equal(t.key, 'even_under5');
+    // the four bases are all reachable from the two answers
+    assert.equal(track([2, 2, 2, 2, 2, 20, 30, 20, 20, 0]).key, 'even_over4'); // most 6 (over), least 9 (over): over, 2 pts; even 2+30+20 = 52
+    assert.equal(track([10, 30, 10, 20, 10, 10, 2, 5, 3, 0]).key, 'odd_under5'); // most 1 (under), least 9 (over): under, 3 pts; odd 30+20+10+5+0 = 65
+    // Even = Odd: the parity of the most appearing digit decides
+    t = track([10, 10, 10, 10, 10, 10, 10, 10, 10, 10]);
+    assert.ok(['even', 'odd'].includes(t.parity));
+    // volatility = how often the price moved the same way twice in a row
+    assert.equal(t.volatility, 0.55);
+    assert.equal(t.only_up, 0.3);
+    assert.equal(t.windows, 200);
+    // no digits (precision blocked / too little data): only the volatility is reported
+    const nd = basketTrack({ digits: null, directional: { only_up: 0.2, only_down: 0.2, windows2: 100 } });
+    assert.equal(nd.digits_ok, false);
+    assert.equal(nd.volatility, 0.4);
+}
+
+// ---- THE BASKET SIGNALS: one digit basket and one Only Ups + Only Downs candidate per market per tick, nothing waited for
+{
+    const scan = tick => ({ digits: digitFrequency([8, 10, 4, 10, 9, 10, 9, 20, 10, 10].flatMap((c, d) => rep(d, c))), directional: { only_up: 0.3, only_down: 0.25, windows2: 200, windows1: 201, rise: 0.5, fall: 0.5 }, tick_index: tick, trend: 'none', rows: [], n: 300 });
+    const info = dir('none', 'uuuuuu');
+    const sigs = simpleBasketSignals(scan(500), 'T', info, false);
+    assert.equal(sigs.length, 2);
+    const digit = sigs.find(x => x.basket_kind === 'digit');
+    assert.equal(digit.pair_key, 'odd_over4');
+    assert.deepEqual(digit.pair_types, ['DIGITODD', 'DIGITOVER']);
+    assert.equal(digit.entry, true, 'a digit basket is an entry at once: no run of ticks is waited for');
+    assert.equal(digit.basket_entry, true);
+    assert.equal(digit.basket_setup, 2);
+    assert.equal(digit.run_id, 'rank:500');
+    assert.ok(digit.confidence >= 20 && digit.confidence <= 100);
+    assert.equal(digit.basket_track.key, 'odd_over4');
+    assert.equal(digit.basket_stats.kind, 'digit');
+    assert.match(digit.audit.base_reason, /most appearing digit 7 \(20%\), least appearing 2 \(4%\) -> Over 4; Even\/Odd: Even 40% vs Odd 60% -> Odd/);
+    const ou = sigs.find(x => x.basket_kind === 'directional');
+    assert.equal(ou.pair_key, 'only_ups_downs');
+    assert.deepEqual(ou.pair_types, ['RUNHIGH', 'RUNLOW']);
+    assert.equal(ou.entry, false, 'a candidate: no other mode can buy it');
+    assert.equal(ou.basket_candidate, true);
+    assert.equal(ou.basket_setup, 5);
+    assert.equal(ou.volatility, 0.55);
+    assert.equal(ou.confidence, 55, 'the more volatile market ranks first');
+    assert.equal(ou.duration_ticks, 2);
+    assert.equal(ou.run_id, 'dir:only_ups_downs:500');
+    assert.equal(ou.basket_stats.p_both, 0);
+    // the next tick is a new look
+    assert.equal(simpleBasketSignals(scan(501), 'T', info, false).find(x => x.basket_kind === 'digit').run_id, 'rank:501');
+    // blocked precision: no digit basket, Only Ups + Only Downs still works (it reads no digit)
+    const blocked = simpleBasketSignals({ ...scan(500), digits: null }, 'T', info, true);
+    assert.deepEqual(blocked.map(x => x.pair_key), ['only_ups_downs']);
+    assert.equal(simpleBasketSignals(scan(500), 'T', info, true).some(x => x.basket_kind === 'digit'), false);
+    // too few windows: no Only Ups + Only Downs candidate
+    assert.equal(simpleBasketSignals({ ...scan(500), directional: { only_up: 0.3, only_down: 0.3, windows2: 10 } }, 'T', info, false).some(x => x.basket_kind === 'directional'), false);
+    // the pair signals of the other modes carry NO basket fields any more
+    const withPairs = computeRunSignals(JSON.parse(JSON.stringify(pairScan)), 'T').filter(x => x.pair_types && !x.basket_kind);
+    assert.ok(withPairs.length > 0);
+    for (const x of withPairs) {
+        assert.equal(x.basket_entry, undefined);
+        assert.equal(x.basket_setup, undefined);
+    }
+}
 
 // ---- property check on random digit windows: the bias never leans both ways, and it follows the key digits exactly
 {
@@ -192,62 +292,14 @@ assert.ok(Number.isInteger(strongB.cover_digit) && strongB.cover_digit >= 0 && s
     assert.ok(favouredAny > 0);
 }
 
-// ---- ONE confirmed contract starts a basket: the basket it belongs to, the legs need not agree
-{
-    const x = JSON.parse(JSON.stringify(pairScan));
-    // only Even is favoured (Under 5 is NOT, Over 4 is): the pair entry needs both digit legs, so only the single path can fire
-    x.digits.contracts.even.favoured = true;
-    x.digits.contracts.odd.favoured = false;
-    x.digits.contracts.under5.favoured = false;
-    x.digits.contracts.over4.favoured = true;
-    x.digits.contracts.under5.strength = 0;
-    x.trend = 'bullish';
-    x.direction_info = dir('bullish', 'duuddu'); // a moderate bullish trend = Rise (drift)
-    x.direction = 'bullish';
-    const sigs = computeRunSignals(x, 'T');
-    assert.equal(sigs.some(sg => sg.entry && sg.pair_key && !sg.single_basket), false, 'no full-pair entry: Under 5 is not favoured');
-    const one = sigs.filter(sg => sg.single_basket);
-    assert.equal(one.length, 1, 'exactly one single-contract basket per market per look');
-    const sb = one[0];
-    assert.equal(sb.entry && sb.basket_entry, true);
-    assert.ok(['even_over4', 'odd_over4'].includes(sb.pair_key), `the partner is the FAVOURED contract of the other class (Over 4), got ${sb.pair_key}`);
-    assert.equal(sb.pair_key, 'even_over4', 'Even belongs to Even + Over 4 here');
-    assert.equal(sb.trigger_contract, 'DIGITEVEN');
-    assert.deepEqual(sb.pair_types, ['DIGITEVEN', 'DIGITOVER']);
-    assert.equal(sb.basket_direction, 'bullish');
-    assert.equal(sb.basket_setup, basketFor('even_over4', 'bullish', false).number);
-    assert.ok(sb.run_id.endsWith(':single'));
-    assert.ok(Number.isInteger(sb.cover_digit));
-    // NO DIRECTION: the single contract is still seen, but it is rejected with a clear reason and nothing can be bought
-    const nd = JSON.parse(JSON.stringify(x));
-    nd.trend = 'none';
-    nd.direction_info = dir('none', 'uuuuuu');
-    nd.direction = null;
-    const rej = computeRunSignals(nd, 'T').filter(sg => sg.single_basket);
-    assert.equal(rej.length, 1);
-    assert.equal(rej[0].basket_entry, false);
-    assert.equal(rej[0].basket_setup, null);
-    assert.match(rej[0].basket_reject, /^NO DIRECTION/);
-    // with a full pair basket on the same market, the single one is not added (no double buy on the same ticks)
-    const both = computeRunSignals(JSON.parse(JSON.stringify(pairScan)), 'T');
-    const y = JSON.parse(JSON.stringify(pairScan));
-    y.digits.contracts.even.favoured = true; y.digits.contracts.under5.favoured = true;
-    y.digits.contracts.odd.favoured = false; y.digits.contracts.over4.favoured = false;
-    const withPair = computeRunSignals(y, 'T');
-    if (withPair.some(sg => sg.pair_key && !sg.single_basket && sg.basket_entry)) assert.equal(withPair.some(sg => sg.single_basket), false, 'a full pair basket already buys these ticks');
-    // nothing favoured, nothing fires
-    const z = JSON.parse(JSON.stringify(pairScan));
-    for (const k of ['even', 'odd', 'over4', 'under5']) z.digits.contracts[k].favoured = false;
-    assert.equal(computeRunSignals(z, 'T').some(sg => sg.single_basket), false, 'no favoured contract, no basket');
-}
 
 // ---- the supplied backend snapshot, rebuilt as 300-tick digit windows (counts per digit 0-9, no ties among the key digits): supports, shares,
 // strengths and the live-selected base must match. These are VALIDATION windows only: the bot calculates every market live and hard-codes nothing.
 {
     const windows = {
         V10: { counts: [23, 31, 16, 27, 36, 20, 37, 39, 41, 30], even: [2, 51], odd: [2, 49], over4: [4, 56], under5: [0, 44], strength: { over4: 71 }, base: 'even_over4' },
-        V25: { counts: [30, 30, 28, 30, 34, 33, 24, 28, 31, 32], even: [1, 49], odd: [3, 51], over4: [2, 49], under5: [2, 51], strength: { odd: 42, under5: 21 }, base: 'odd_under5' },
-        V50: { counts: [31, 28, 36, 27, 31, 32, 18, 25, 30, 42], even: [1, 49], odd: [3, 51], over4: [2, 49], under5: [2, 51], strength: { odd: 43, under5: 22 }, base: 'odd_under5' },
+        V25: { counts: [30, 30, 28, 30, 34, 33, 24, 28, 31, 32], even: [1, 49], odd: [3, 51], over4: [2, 49], under5: [2, 51], strength: { odd: 42, under5: 21 }, base: 'odd_over4' },
+        V50: { counts: [31, 28, 36, 27, 31, 32, 18, 25, 30, 42], even: [1, 49], odd: [3, 51], over4: [2, 49], under5: [2, 51], strength: { odd: 43, under5: 22 }, base: 'odd_over4' },
         V75: { counts: [25, 30, 36, 26, 29, 27, 27, 35, 42, 23], even: [3, 53], odd: [1, 47], over4: [2, 51], under5: [2, 49], strength: { even: 46, over4: 23 }, base: 'even_over4' },
         V100: { counts: [26, 30, 40, 37, 28, 24, 28, 25, 33, 29], even: [3, 52], odd: [1, 48], over4: [1, 46], under5: [3, 54], strength: { even: 43, under5: 47 }, base: 'even_under5' },
     };
@@ -263,7 +315,7 @@ assert.ok(Number.isInteger(strongB.cover_digit) && strongB.cover_digit >= 0 && s
         }
         for (const [k, v] of Object.entries(w.strength)) assert.equal(f.contracts[k].strength, v, `${m} ${k} strength`);
         const base = preferredBase(f);
-        assert.equal(base.key, w.base, `${m}: the live favoured contracts select ${w.base}`);
+        assert.equal(base.key, w.base, `${m}: the ranked digits select ${w.base}`);
         assert.equal(f.contracts.even.favoured !== f.contracts.odd.favoured, true, `${m}: exactly one of Even / Odd`);
         assert.equal(f.contracts.over4.favoured !== f.contracts.under5.favoured, true, `${m}: exactly one of Over 4 / Under 5`);
         assert.equal(f.n, 300);
@@ -271,7 +323,7 @@ assert.ok(Number.isInteger(strongB.cover_digit) && strongB.cover_digit >= 0 && s
     // the base follows the live data: change the window and the base changes with it (nothing is permanent)
     const flip = [];
     [60, 5, 50, 5, 55, 5, 50, 5, 55, 10].forEach((c, d) => { for (let k = 0; k < c; k++) flip.push(d); }); // evens dominate, 8 and 9 are rare
-    assert.equal(preferredBase(digitFrequency(flip)).parity, 'even');
+    assert.equal(preferredBase(digitFrequency(flip)).parity, 'even'); // 0, 2, 4, 6 lead: even
     assert.equal(preferredBase(null), null);
     // the window is the freshest 300 ticks
     const long = Array.from({ length: 450 }, (_, i) => (i < 150 ? 0 : i % 10));

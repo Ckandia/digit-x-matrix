@@ -27,7 +27,7 @@ import { useStore } from '@/hooks/useStore';
 import { MessageTypes } from '@/external/bot-skeleton';
 import { getDurationTicks, mergeTradeRow } from './tradeHistory';
 import type { TRecoveryMode } from './autoPilotEngine';
-import { SimpleMarketCard } from './SimpleMarketCard';
+import { BasketTrackingCard } from './BasketTrackingCard';
 import { LearningEngine, makeProfileId, TLearningMode } from './learningEngine';
 import { keepScreenAwake } from './wakeLock';
 import { loadLiveRules } from './contractRules';
@@ -643,23 +643,11 @@ const AiAgentPanel = ({
                                 disabled={!config || status === 'connecting'}
                                 onChange={e => config && setConfig({ ...config, basket_mode: e.target.checked, basket_keys: config.basket_keys ?? ALL_BASKET_KEYS })}
                             />{' '}
-                            <strong>{localize('Basket: buy two contracts at the same time')}</strong>{' '}
-                            <InfoNote text={localize('ONE confirmed contract is enough: when Even, Odd, Over 4 or Under 5 has 2 ticks in a row and at least 2 of the 4 key digits (1st, 2nd, 3rd most and least frequent) back it, the AI buys the basket that contract belongs to (it adds the favoured contract of the other digit class). A full digit pair also fires. Each signal buys 3 contracts in the same tick, with no wait: the two digit contracts plus ONE directional contract chosen from the live chart: Only Ups / Only Downs when a confirmed trend is backed by the last 3 moves and 4 of the last 5 non-flat moves (stakes 40/40/20), Rise / Fall when a confirmed trend is backed by 3 of the last 5 moves (stakes 35/35/30). With no confirmed trend, or a trend that conflicts with the recent moves, there is NO DIRECTION and no basket is bought. All the contracts are priced first and bought together, or none. The stake is the TOTAL of the three. All three lose: total x1.5 next time. Some win but the net is a loss: same total. Net profit: back to the base total. Overrides Pairs only and the contract families while on.')} />
+                            <strong>{localize('2-contract basket: buy exactly two contracts at the same time')}</strong>{' '}
+                            <InfoNote text={localize('A basket is EXACTLY TWO contracts, bought in the same tick with the total stake split 50/50 (the stake is the total of the two). The backend tracks only: for Over 4 / Under 5 the most appearing and the least appearing digit, for Even / Odd the high % and the low %, and for Only Ups + Only Downs the volatility. The digit answers give the digit basket (Even + Under 5, Odd + Over 4, Even + Over 4 or Odd + Under 5). There are no other entry filters: no run of ticks to wait for, no minimum bias, no expected-result floor. For every market on every tick the AI prices the digit basket and Only Ups + Only Downs (both sides, 2 ticks each) with Deriv and buys ONE, Only Ups + Only Downs first when that option is on. The only checks left are sanity checks: every price must be a real proposal with a payout above its cost, a win on Only Ups + Only Downs must pay more than both contracts cost, the combined cost must fit inside the stop loss still available, and a signal older than 1.5 seconds is not bought. Buying opposite contracts does not guarantee a profit: every contract pays less than 2x, so the baskets lose a little on average and a Martingale multiplies that. Digit baskets are blocked when a market precision is unknown or inconsistent. Martingale: both lose = total x1.5, one pays but the net is negative = same total, net profit = back to the base total (unchanged). Overrides Pairs only and the contract families while on.')} />
                         </label>
-                        {config?.basket_mode === true && (
-                            <label style={{ display: 'block' }}>
-                                <input
-                                    type='checkbox'
-                                    checked={config.frequency_entry === true}
-                                    disabled={status === 'connecting'}
-                                    onChange={e => setConfig({ ...config, frequency_entry: e.target.checked })}
-                                />{' '}
-                                {localize('Simple entry')}{' '}
-                                <InfoNote text={localize('The AI scans every market and buys ONE basket of exactly two contracts at once, half of the stake each. Digits: the Even or Odd with the higher %, and the Over 4 or Under 5 that the most and the least appearing digits point to (they do not have to agree, so Even + Over 4 is possible). Only Ups + Only Downs: when the volatility is high, both sides are bought together. No run, trend or replay is waited for. Untick it to go back to the older 3-contract entry.')} />
-                            </label>
-                        )}
                         {config?.basket_mode === true &&
-                            BASKET_BASES.map(base => (
+                            BASKET_BASES.filter(base => base.key !== 'rise_fall').map(base => (
                                 <label key={base.key} style={{ display: 'block', marginLeft: 18 }}>
                                     <input
                                         type='checkbox'
@@ -675,18 +663,6 @@ const AiAgentPanel = ({
                                     {localize(base.label)} ({localize('blind spot')} {base.blind})
                                 </label>
                             ))}
-                        {config?.basket_mode === true && (
-                            <label style={{ display: 'block', marginLeft: 18 }}>
-                                <input
-                                    type='checkbox'
-                                    checked={config.basket_cover === true}
-                                    disabled={status === 'connecting'}
-                                    onChange={e => setConfig({ ...config, basket_cover: e.target.checked })}
-                                />{' '}
-                                <strong>{localize('Add a cover contract: Differs')}</strong>{' '}
-                                <InfoNote text={localize('A 4th contract in the basket: Differs from the least frequent digit (stakes 35/35/15/15 with Only Ups / Downs, 30/30/25/15 with Rise / Fall). It wins about 9 times in 10 but pays only a few percent, so it softens a losing basket instead of turning it into a win. Because it usually returns something, a losing basket then counts as a partial loss and the total stake stays the same instead of growing x1.5. It does not change the odds: every contract still has a negative expected value.')} />
-                            </label>
-                        )}
                     </div>
                     <div className='ai-agent-panel__hint'>
                         <label style={{ display: 'block' }}>
@@ -727,6 +703,30 @@ const AiAgentPanel = ({
                             />{' '}
                             <strong>{localize('After a loss, recover on the same market and pair')}</strong>{' '}
                             <InfoNote text={localize('Off: the AI prefers the market traded least recently, so after a loss it moves to another market and contract. On: it stays on the same market and pair and switches only after the number of losses in a row, or the seconds without an entry, set below. A win frees it to pick any market again.')} />
+                        </label>
+                    </div>
+                    <div className='ai-agent-panel__hint'>
+                        <label style={{ display: 'block' }}>
+                            <input
+                                type='checkbox'
+                                checked={config?.switch_only_in_profit === true}
+                                disabled={!config || status === 'connecting'}
+                                onChange={e => config && setConfig({ ...config, switch_only_in_profit: e.target.checked })}
+                            />{' '}
+                            <strong>{localize('Switch market only when the runs on the current market are in overall profit')}</strong>{' '}
+                            <InfoNote text={localize('On: the AI stays on the market it is trading (for example Volatility 10 (1s)) until the runs it has made on that market are in overall profit, meaning the net result since it started there is above zero. While they are at zero or below it takes only that market\'s entries, however long that takes, and neither the recovery wait nor the number of losses can move it. When they are in profit it may switch to the best entry on any market, and the new market starts its own count. The stop loss and take profit still end the session as before. Off: the AI follows the best entry on any market (the older behaviour).')} />
+                        </label>
+                    </div>
+                    <div className='ai-agent-panel__hint'>
+                        <label style={{ display: 'block' }}>
+                            <input
+                                type='checkbox'
+                                checked={config?.prioritise_only_ups_downs === true}
+                                disabled={!config || status === 'connecting' || config.basket_mode !== true}
+                                onChange={e => config && setConfig({ ...config, prioritise_only_ups_downs: e.target.checked })}
+                            />{' '}
+                            <strong>{localize('Prioritise the Only Ups + Only Downs basket')}</strong>{' '}
+                            <InfoNote text={localize('Basket mode: of the baskets that qualify, Only Ups + Only Downs is bought first, then the digit basket, then Rise + Fall. It still has to qualify: both contracts are priced with Deriv, a single win must pay more than both contracts cost, and its expected result on that market must not be negative. Off: the qualifying basket with the best expected result is bought.')} />
                         </label>
                     </div>
                     <div className='ai-agent-panel__hint'>
@@ -999,7 +999,8 @@ const AiAgentPanel = ({
                 </div>
             )}
 
-            <SimpleMarketCard snapshots={snapshots} />
+            <BasketTrackingCard snapshots={snapshots} />
+
 
             {(history.length > 0 || activity.length > 0) && (
                 <div className='ai-agent-panel__history'>

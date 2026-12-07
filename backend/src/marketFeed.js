@@ -2,9 +2,7 @@ import WebSocket from 'ws';
 import { computePairFrequencies, computePairSignals } from './pairScan.js';
 import { computeSignals, computeStats, createDigitWindow, pushDigit } from './digitAnalysis.js';
 import { computeContractSignals, createPriceWindow, pushPrice } from './contractAnalysis.js';
-import { computeRunBias, computeRunSignals, computeSimpleSignals } from './runBias.js';
-// SIGNAL_MODE=full brings back the older run-bias signals; the default 'simple' sends only the digit basket and the Only Ups + Only Downs basket.
-const SIGNAL_MODE = process.env.SIGNAL_MODE ?? 'simple';
+import { computeRunBias, computeRunSignals, checkPrecision, basketTrack, RUN_WINDOW } from './runBias.js';
 import { computeStreakSignal } from './streakStrategy.js';
 
 // Deriv's current documentation ("Use ONLY this API") and live testing both
@@ -79,6 +77,9 @@ const lastDigitOf = (quote, pip_size) => {
     return Number(fixed[fixed.length - 1]);
 };
 
+/** A signal that reads the last digit of a tick: a digit contract, a pair or basket with a digit leg, or a signal of the digit family. */
+const isDigitSignal = s => s.family === 'digits' || String(s.contract_type ?? '').startsWith('DIGIT') || (Array.isArray(s.pair_types) && s.pair_types.some(t => String(t).startsWith('DIGIT')));
+
 /**
  * MarketFeed owns ONE public (unauthenticated) WebSocket to Deriv, subscribed to
  * ticks for every symbol in DIGIT_SYMBOLS, and keeps a rolling digit window per
@@ -101,6 +102,9 @@ export class MarketFeed {
         // symbol -> decimal places. Seeded with fallbacks, then overwritten by
         // the authoritative values from active_symbols as soon as they arrive.
         this.pip_sizes = new Map(Object.entries(FALLBACK_PIP_SIZE));
+        // symbol -> where the pip size came from: 'deriv' (active_symbols or the tick frame) or 'fallback' (the built-in table above, a guess).
+        // The digit analysis trusts only 'deriv'; with a fallback, digit-based entries are blocked until Deriv confirms the precision.
+        this.pip_source = new Map(Object.keys(FALLBACK_PIP_SIZE).map(symbol => [symbol, 'fallback']));
         this._pending_history = new Map(); // symbol -> raw prices awaiting pip size
         for (const { symbol } of DIGIT_SYMBOLS) {
             this.windows.set(symbol, createDigitWindow());
@@ -155,7 +159,8 @@ export class MarketFeed {
         if (streak_signal) digit_signals.push(streak_signal);
         const contract_signals = computeContractSignals(priceWindow, symbol, this.getPipSize(symbol));
         // Two-tick pair scan: how often each of the ten contracts' pattern shows up on two consecutive ticks (cached per tick).
-        const cache_key = `${priceWindow.prices.length}|${priceWindow.last_updated}`;
+        // the precision (pip size and where it came from) is part of the key: a confirmation or a change from Deriv must take effect at once, not on the next tick
+        const cache_key = `${priceWindow.prices.length}|${priceWindow.last_updated}|${this.getPipSize(symbol)}|${this.getPipSource(symbol)}`;
         let cached = this._pairCache?.get(symbol);
         if (!cached || cached.key !== cache_key) {
             const pairs = computePairFrequencies(priceWindow.prices, this.getPipSize(symbol));
@@ -165,16 +170,23 @@ export class MarketFeed {
         }
         // Run bias: how often 3+ ticks in a row favoured each contract, and whether such a run is happening right now (an ENTRY signal).
         if (cached.run_key !== cache_key) {
-            cached.run_bias = computeRunBias(priceWindow.prices, this.getPipSize(symbol), priceWindow.total);
-            if (cached.run_bias.decimals !== undefined && cached.run_bias.decimals !== cached.run_bias.reported_decimals && !(this._dp_warned ??= new Set()).has(symbol)) {
-                this._dp_warned.add(symbol);
-                console.warn(`[marketFeed] ${symbol}: pip size says ${cached.run_bias.reported_decimals} decimals but its prices print ${cached.run_bias.decimals}; the prices are used for the digits.`);
+            cached.run_bias = computeRunBias(priceWindow.prices, this.getPipSize(symbol), priceWindow.total, this.getPipSource(symbol));
+            const precision_state = cached.run_bias.precision;
+            if (precision_state && !precision_state.ok && !(this._dp_warned ??= new Map()).has(`${symbol}|${precision_state.reason}`)) {
+                this._dp_warned.set(`${symbol}|${precision_state.reason}`, true);
+                console.warn(`[marketFeed] ${symbol}: digit-based entries are BLOCKED: ${precision_state.reason}.`);
             }
-            cached.run_signals = SIGNAL_MODE === 'full' ? computeRunSignals(cached.run_bias, symbol) : computeSimpleSignals(cached.run_bias, symbol);
+            cached.run_signals = computeRunSignals(cached.run_bias, symbol);
             cached.run_key = cache_key;
         }
-        const signals = [...digit_signals, ...contract_signals, ...cached.signals, ...cached.run_signals].sort((a, b) => b.confidence - a.confidence);
-        return { stats, signals, pairs: cached.pairs, run_bias: cached.run_bias };
+        let signals = [...digit_signals, ...contract_signals, ...cached.signals, ...cached.run_signals].sort((a, b) => b.confidence - a.confidence);
+        // ONE precision rule for every module: with the market's precision unknown or inconsistent, nothing built on a last digit leaves the backend
+        // (the digit-family signals, the digit contracts of the two-tick table, every digit pair and basket). Price-based contracts are unaffected.
+        const precision = cached.run_bias.precision ?? this.getPrecision(symbol, priceWindow);
+        if (!precision.ok) signals = signals.filter(s => !isDigitSignal(s));
+        // what the baskets track on this market (shown in the AI tab): most / least appearing digit, Even / Odd %, volatility
+        const basket_track = precision.ok ? basketTrack(cached.run_bias) : { ...basketTrack({ directional: cached.run_bias.directional }), digits_ok: false };
+        return { stats, signals, pairs: cached.pairs, run_bias: cached.run_bias, precision, basket_track };
     }
 
     /**
@@ -374,7 +386,7 @@ export class MarketFeed {
                     dp = Math.round(Math.log10(1 / entry.pip));
                 }
                 if (entry_symbol && Number.isInteger(dp) && dp >= 0 && dp <= 8) {
-                    this.pip_sizes.set(entry_symbol, dp);
+                    this._setPip(entry_symbol, dp);
                 }
             }
             // Any history that landed before we knew the precision was parsed with a
@@ -426,7 +438,7 @@ export class MarketFeed {
             const priceWindow = this.priceWindows.get(symbol);
             if (!window || !priceWindow) return;
             // The tick frame is the most authoritative source when present.
-            if (Number.isInteger(pip_size)) this.pip_sizes.set(symbol, pip_size);
+            if (Number.isInteger(pip_size) && pip_size >= 0 && pip_size <= 8) this._setPip(symbol, pip_size);
             pushDigit(window, lastDigitOf(quote, this.pip_sizes.get(symbol)));
             pushPrice(priceWindow, quote);
             this._emit(symbol, { quote: Number(quote), pip_size: this.pip_sizes.get(symbol), epoch: data.tick.epoch });
@@ -436,6 +448,35 @@ export class MarketFeed {
     /** Decimal places for a symbol, falling back to 2 if we somehow have none. */
     getPipSize(symbol) {
         return this.pip_sizes.get(symbol) ?? 2;
+    }
+
+    /** The precision verdict for a market (same rule as the run bias uses): ok, decimals, source and why not. */
+    getPrecision(symbol, priceWindow = this.priceWindows.get(symbol)) {
+        return checkPrecision(priceWindow ? priceWindow.prices.slice(-RUN_WINDOW) : [], this.getPipSize(symbol), this.getPipSource(symbol));
+    }
+
+    /** Where this market's pip size came from: 'deriv' or 'fallback' (see pip_source). */
+    getPipSource(symbol) {
+        return this.pip_source.get(symbol) ?? 'fallback';
+    }
+
+    /**
+     * Records a pip size reported by Deriv (the one authoritative source) for a market. When it differs from what was in use, the digit window is
+     * re-derived from the stored prices at the new precision, so no digit read at the old precision survives in the statistics.
+     */
+    _setPip(symbol, dp) {
+        const previous = this.pip_sizes.get(symbol);
+        this.pip_sizes.set(symbol, dp);
+        this.pip_source.set(symbol, 'deriv');
+        if (previous !== undefined && previous !== dp) {
+            const priceWindow = this.priceWindows.get(symbol);
+            if (priceWindow && this.windows.has(symbol)) {
+                const window = createDigitWindow();
+                for (const price of priceWindow.prices) pushDigit(window, lastDigitOf(price, dp));
+                this.windows.set(symbol, window);
+            }
+            console.warn(`[marketFeed] ${symbol}: precision changed from ${previous} to ${dp} decimals (Deriv); digits re-derived from the stored prices.`);
+        }
     }
 
 
