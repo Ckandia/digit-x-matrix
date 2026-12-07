@@ -95,33 +95,3 @@ export function preferredBase(freq) {
     if (!parity || !size) return null;
     return { parity, size, key: `${parity}_${size}`, reason: `${parity} favoured (support ${c[parity].support}/4, share ${c[parity].share}%) + ${size} favoured (support ${c[size].support}/4, share ${c[size].share}%)` };
 }
-
-// ---------------------------------------------------------------------------------------------------------------------------------
-// THE RANKED DIGIT COMBINATION (basket selection). Every digit belongs to exactly ONE of the four two-contract digit baskets:
-//   0, 2, 4 -> Even + Under 5      1, 3 -> Odd + Under 5      5, 7, 9 -> Odd + Over 4      6, 8 -> Even + Over 4
-// The 1st, 2nd and 3rd most frequent digits are evaluated IN RANK ORDER and each one votes for the combination it qualifies for on BOTH
-// conditions. A combination qualifies when at least 2 of the 3 leading digits belong to it: leading digits 2, 4, 6 select Even + Under 5
-// (2 and 4 qualify for both conditions). With three different combinations nothing qualifies (no digit basket, the AI waits). It is not
-// an independent score per contract: the combination is read from the digits themselves, so the two legs always agree with the digits.
-// ---------------------------------------------------------------------------------------------------------------------------------
-export const COMBO_OF_DIGIT = ['even_under5', 'odd_under5', 'even_under5', 'odd_under5', 'even_under5', 'odd_over4', 'even_over4', 'odd_over4', 'even_over4', 'odd_over4'];
-export const COMBO_LABEL = { even_under5: 'Even + Under 5', odd_over4: 'Odd + Over 4', even_over4: 'Even + Over 4', odd_under5: 'Odd + Under 5' };
-export const RANKED_MIN_VOTES = 2; // of the 3 leading digits
-
-/**
- * @param {ReturnType<typeof digitFrequency>} freq
- * @returns {null | { key: string, label: string, votes: number, digits: number[], top3: number[], combos: string[], reason: string }} null = nothing qualifies
- */
-export function rankedCombination(freq) {
-    if (!freq || !Array.isArray(freq.ranked) || freq.ranked.length < 3) return null;
-    const top3 = freq.ranked.slice(0, 3);
-    const combos = top3.map(d => COMBO_OF_DIGIT[d]);
-    const votes = {};
-    for (const c of combos) votes[c] = (votes[c] ?? 0) + 1;
-    const key = Object.keys(votes).find(c => votes[c] >= RANKED_MIN_VOTES);
-    const ranking = `1st ${top3[0]} (${combos[0]}), 2nd ${top3[1]} (${combos[1]}), 3rd ${top3[2]} (${combos[2]})`;
-    if (!key) return null;
-    const digits = top3.filter(d => COMBO_OF_DIGIT[d] === key);
-    return { key, label: COMBO_LABEL[key], votes: votes[key], digits, top3, combos, reason: `${ranking}: ${digits.join(' and ')} qualify for both conditions of ${COMBO_LABEL[key]}` };
-}
-

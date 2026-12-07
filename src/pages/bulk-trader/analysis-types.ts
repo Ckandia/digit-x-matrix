@@ -88,14 +88,6 @@ export type TDigitSignal = {
     basket_entry?: boolean;
     /** Basket bases only: which of the 16 setups this signal is (null = no chart direction). The AI checks it against its own table. */
     basket_setup?: number | null;
-    /** Two-contract baskets: which kind this live candidate is (digit / only / rise_fall) and its EXACTLY two contracts. The AI prices them and buys ONE or waits. */
-    basket_kind?: 'digit' | 'only' | 'rise_fall';
-    basket_legs?: string[];
-    /** The market's odds the AI scores the basket with (digit shares, 2-tick and 1-tick direction odds). */
-    basket_model?: { kind: 'digit' | 'only' | 'rise_fall'; p_digit?: number[]; p_uu?: number; p_dd?: number; p_up?: number; p_down?: number; p_flat?: number; windows?: number; steps?: number };
-    ranked_combo?: { key: string; votes: number; digits: number[]; top3: number[] };
-    /** Set when the market's decimal precision is unverified or inconsistent: this digit-based signal is not tradable. */
-    precision_blocked?: string;
     /** Rise / Only Ups need a bullish chart, Fall / Only Downs a bearish one; basket signals carry the chart direction here. */
     momentum?: boolean;
     trend?: string;
@@ -135,15 +127,6 @@ export type TSymbolSnapshot = {
     pairs?: TPairScan;
     /** The backend's run bias: how often 3+ ticks in a row favoured each contract (see backend/src/runBias.js). */
     run_bias?: TRunBias;
-    /** What the backend tracks for the baskets: Over/Under most + least appearing digit, Even/Odd high % + low %, volatility (see backend basketStats.js). */
-    basket_stats?: {
-        over_under: { most: { digit: number; count: number; pct: number }; least: { digit: number; count: number; pct: number }; over_pct: number; under_pct: number; side: 'over4' | 'under5' };
-        even_odd: { even_pct: number; odd_pct: number; high: { side: 'even' | 'odd'; pct: number }; low: { side: 'even' | 'odd'; pct: number }; side: 'even' | 'odd' };
-        base: string;
-        volatility: { long_pct: number; recent_pct: number; ratio: number; high: boolean };
-    } | null;
-    /** The one authoritative decimal precision of this market (see backend getPrecision). ok = false blocks every digit-based entry. */
-    precision?: { dp: number; source: 'deriv' | 'fallback'; inferred: number | null; ok: boolean; reason: string | null };
 };
 
 export type TRunBiasRow = {
@@ -164,7 +147,10 @@ export type TDigitRank = { digit: number; count: number; pct: number };
 export type TDigitContract = { label: string; support: number; supporting: number[]; share: number; favoured: boolean; strength: number };
 /** The backend's digit frequency for one market: 1st / 2nd / 3rd most and the least frequent digit, and what they say about Even / Odd / Over 4 / Under 5. */
 export type TDigitFrequency = { n: number; counts: number[]; pct: number[]; first: TDigitRank; second: TDigitRank; third: TDigitRank; least: TDigitRank; key_digits: number[]; contracts: Record<string, TDigitContract> };
-export type TRunBias = { digits?: TDigitFrequency; n: number; min_run: number; pairs?: (Omit<TRunBiasRow, 'contract_type'> & { types: string[] })[]; /** Decimal places this market really prints, read from its own prices. */ decimals?: number; reported_decimals?: number; rows: TRunBiasRow[] };
+export type TRunBias = {
+    /** The simple signals' numbers: digit frequency (shares per contract, key digits) and volatility (recent vs window average). */
+    volatility?: { recent: number; average: number; ratio: number };
+    precision_ok?: boolean; digits?: TDigitFrequency; n: number; min_run: number; pairs?: (Omit<TRunBiasRow, 'contract_type'> & { types: string[] })[]; /** Decimal places this market really prints, read from its own prices. */ decimals?: number; reported_decimals?: number; rows: TRunBiasRow[] };
 
 export type TSnapshotMap = Record<string, TSymbolSnapshot>;
 

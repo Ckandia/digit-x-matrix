@@ -13,6 +13,7 @@ import {
     CONTRACT_FAMILIES,
     TRADE_PAIRS,
     ALL_PAIR_KEYS,
+    BASKET_BASES,
     ALL_BASKET_KEYS,
     RISK_PRESETS,
     TAutoPilotConfig,
@@ -26,7 +27,7 @@ import { useStore } from '@/hooks/useStore';
 import { MessageTypes } from '@/external/bot-skeleton';
 import { getDurationTicks, mergeTradeRow } from './tradeHistory';
 import type { TRecoveryMode } from './autoPilotEngine';
-import { BasketStatsCard } from './BasketStatsCard';
+import { SimpleMarketCard } from './SimpleMarketCard';
 import { LearningEngine, makeProfileId, TLearningMode } from './learningEngine';
 import { keepScreenAwake } from './wakeLock';
 import { loadLiveRules } from './contractRules';
@@ -642,9 +643,50 @@ const AiAgentPanel = ({
                                 disabled={!config || status === 'connecting'}
                                 onChange={e => config && setConfig({ ...config, basket_mode: e.target.checked, basket_keys: config.basket_keys ?? ALL_BASKET_KEYS })}
                             />{' '}
-                            <strong>{localize('2-contract basket: buy exactly two contracts at the same time')}</strong>{' '}
-                            <InfoNote text={localize('No entry filters: a basket is bought as soon as both quotes are valid. The backend tracks only: Over/Under = the most and least appearing digit, Even/Odd = the high % and low %, Only Ups / Only Downs = the volatility. The digit basket (Even or Odd by the high % side, Over 4 or Under 5 by the most/least appearing digit) is always available; Only Ups + Only Downs (BOTH sides bought) is available while the volatility is high and is PRIORITISED. Both contracts are bought in the same tick, stake split 50/50. Martingale: after ANY basket that ends in a net loss the total stake is multiplied (x1.5 by default, up to the step limit and never beyond what the stop loss allows); a net profit goes back to the base stake. The AI switches market only when its current run is in overall profit.')} />
+                            <strong>{localize('Basket: buy two contracts at the same time')}</strong>{' '}
+                            <InfoNote text={localize('ONE confirmed contract is enough: when Even, Odd, Over 4 or Under 5 has 2 ticks in a row and at least 2 of the 4 key digits (1st, 2nd, 3rd most and least frequent) back it, the AI buys the basket that contract belongs to (it adds the favoured contract of the other digit class). A full digit pair also fires. Each signal buys 3 contracts in the same tick, with no wait: the two digit contracts plus ONE directional contract chosen from the live chart: Only Ups / Only Downs when a confirmed trend is backed by the last 3 moves and 4 of the last 5 non-flat moves (stakes 40/40/20), Rise / Fall when a confirmed trend is backed by 3 of the last 5 moves (stakes 35/35/30). With no confirmed trend, or a trend that conflicts with the recent moves, there is NO DIRECTION and no basket is bought. All the contracts are priced first and bought together, or none. The stake is the TOTAL of the three. All three lose: total x1.5 next time. Some win but the net is a loss: same total. Net profit: back to the base total. Overrides Pairs only and the contract families while on.')} />
                         </label>
+                        {config?.basket_mode === true && (
+                            <label style={{ display: 'block' }}>
+                                <input
+                                    type='checkbox'
+                                    checked={config.frequency_entry === true}
+                                    disabled={status === 'connecting'}
+                                    onChange={e => setConfig({ ...config, frequency_entry: e.target.checked })}
+                                />{' '}
+                                {localize('Simple entry')}{' '}
+                                <InfoNote text={localize('The AI scans every market and buys ONE basket of exactly two contracts at once, half of the stake each. Digits: the Even or Odd with the higher %, and the Over 4 or Under 5 that the most and the least appearing digits point to (they do not have to agree, so Even + Over 4 is possible). Only Ups + Only Downs: when the volatility is high, both sides are bought together. No run, trend or replay is waited for. Untick it to go back to the older 3-contract entry.')} />
+                            </label>
+                        )}
+                        {config?.basket_mode === true &&
+                            BASKET_BASES.map(base => (
+                                <label key={base.key} style={{ display: 'block', marginLeft: 18 }}>
+                                    <input
+                                        type='checkbox'
+                                        checked={(config.basket_keys ?? ALL_BASKET_KEYS).includes(base.key)}
+                                        disabled={status === 'connecting'}
+                                        onChange={e => {
+                                            const current = config.basket_keys ?? ALL_BASKET_KEYS;
+                                            const next = e.target.checked ? [...current, base.key] : current.filter(k => k !== base.key);
+                                            if (next.length === 0) return; // at least one base must stay ticked
+                                            setConfig({ ...config, basket_keys: Array.from(new Set(next)) });
+                                        }}
+                                    />{' '}
+                                    {localize(base.label)} ({localize('blind spot')} {base.blind})
+                                </label>
+                            ))}
+                        {config?.basket_mode === true && (
+                            <label style={{ display: 'block', marginLeft: 18 }}>
+                                <input
+                                    type='checkbox'
+                                    checked={config.basket_cover === true}
+                                    disabled={status === 'connecting'}
+                                    onChange={e => setConfig({ ...config, basket_cover: e.target.checked })}
+                                />{' '}
+                                <strong>{localize('Add a cover contract: Differs')}</strong>{' '}
+                                <InfoNote text={localize('A 4th contract in the basket: Differs from the least frequent digit (stakes 35/35/15/15 with Only Ups / Downs, 30/30/25/15 with Rise / Fall). It wins about 9 times in 10 but pays only a few percent, so it softens a losing basket instead of turning it into a win. Because it usually returns something, a losing basket then counts as a partial loss and the total stake stays the same instead of growing x1.5. It does not change the odds: every contract still has a negative expected value.')} />
+                            </label>
+                        )}
                     </div>
                     <div className='ai-agent-panel__hint'>
                         <label style={{ display: 'block' }}>
@@ -957,8 +999,7 @@ const AiAgentPanel = ({
                 </div>
             )}
 
-            <BasketStatsCard snapshots={snapshots} />
-
+            <SimpleMarketCard snapshots={snapshots} />
 
             {(history.length > 0 || activity.length > 0) && (
                 <div className='ai-agent-panel__history'>
