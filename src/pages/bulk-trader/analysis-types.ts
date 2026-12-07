@@ -88,6 +88,14 @@ export type TDigitSignal = {
     basket_entry?: boolean;
     /** Basket bases only: which of the 16 setups this signal is (null = no chart direction). The AI checks it against its own table. */
     basket_setup?: number | null;
+    /** Two-contract baskets: which kind this live candidate is (digit / only / rise_fall) and its EXACTLY two contracts. The AI prices them and buys ONE or waits. */
+    basket_kind?: 'digit' | 'only' | 'rise_fall';
+    basket_legs?: string[];
+    /** The market's odds the AI scores the basket with (digit shares, 2-tick and 1-tick direction odds). */
+    basket_model?: { kind: 'digit' | 'only' | 'rise_fall'; p_digit?: number[]; p_uu?: number; p_dd?: number; p_up?: number; p_down?: number; p_flat?: number; windows?: number; steps?: number };
+    ranked_combo?: { key: string; votes: number; digits: number[]; top3: number[] };
+    /** Set when the market's decimal precision is unverified or inconsistent: this digit-based signal is not tradable. */
+    precision_blocked?: string;
     /** Rise / Only Ups need a bullish chart, Fall / Only Downs a bearish one; basket signals carry the chart direction here. */
     momentum?: boolean;
     trend?: string;
@@ -127,24 +135,15 @@ export type TSymbolSnapshot = {
     pairs?: TPairScan;
     /** The backend's run bias: how often 3+ ticks in a row favoured each contract (see backend/src/runBias.js). */
     run_bias?: TRunBias;
-    /** What the baskets track on this market (backend basketTrack): most / least appearing digit, Even / Odd %, volatility and the digit basket they give. */
-    basket_track?: TBasketTrack;
-};
-
-export type TBasketTrack = {
-    digits_ok: boolean;
-    most?: { digit: number; pct: number };
-    least?: { digit: number; pct: number };
-    size?: 'over4' | 'under5';
-    parity?: 'even' | 'odd';
-    even_pct?: number;
-    odd_pct?: number;
-    key?: string;
-    label?: string;
-    volatility: number | null;
-    only_up: number | null;
-    only_down: number | null;
-    windows: number;
+    /** What the backend tracks for the baskets: Over/Under most + least appearing digit, Even/Odd high % + low %, volatility (see backend basketStats.js). */
+    basket_stats?: {
+        over_under: { most: { digit: number; count: number; pct: number }; least: { digit: number; count: number; pct: number }; over_pct: number; under_pct: number; side: 'over4' | 'under5' };
+        even_odd: { even_pct: number; odd_pct: number; high: { side: 'even' | 'odd'; pct: number }; low: { side: 'even' | 'odd'; pct: number }; side: 'even' | 'odd' };
+        base: string;
+        volatility: { long_pct: number; recent_pct: number; ratio: number; high: boolean };
+    } | null;
+    /** The one authoritative decimal precision of this market (see backend getPrecision). ok = false blocks every digit-based entry. */
+    precision?: { dp: number; source: 'deriv' | 'fallback'; inferred: number | null; ok: boolean; reason: string | null };
 };
 
 export type TRunBiasRow = {

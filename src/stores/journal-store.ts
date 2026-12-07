@@ -341,10 +341,7 @@ export default class JournalStore {
                 const stored_journals = getStoredItemsByKey(this.JOURNAL_CACHE, {});
                 stored_journals[client.loginid as string] = unfiltered_messages?.slice(0, 5000);
                 setStoredItemsByKey(this.JOURNAL_CACHE, stored_journals);
-            },
-            // Saving decompresses, copies, re-compresses and rewrites up to 5000 messages. Doing that for EVERY message froze the page for about a second per
-            // message on a long session (the AI writes several lines per trade), which delayed its buys. At most one save per second now; nothing else changes.
-            { delay: 1000 }
+            }
         );
 
         // Attempt to load cached journal messages on client loginid change.
