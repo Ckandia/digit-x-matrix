@@ -62,3 +62,30 @@ Files changed in this update: src/pages/bulk-trader/autoPilotEngine.ts, AiAgentP
 * Risk to know: small partial losses now climb the ladder too, so the stake can reach the step limit after a few small losses in a row, even though each of them lost little. The step limit and the stop-loss cap are what bound it.
 
 Files changed in this update: src/pages/bulk-trader/autoPilotEngine.ts (`_basketNext` and one config option), AiAgentPanel.tsx (note text), __tests__/basket.spec.ts.
+
+---
+
+# Update: no entry filters, a smaller backend track, a simpler AI tab
+
+**Why:** the AI took too long to buy. Every gate between "a basket exists" and "buy" was removed; the baskets stay two contracts each.
+
+## What the backend now tracks for baskets (`backend/src/basketStats.js`, new)
+* **Over / Under:** the MOST appearing and the LEAST appearing digit of the window. The most appearing digit votes for its side (over 4 = 5-9, under 5 = 0-4), the least appearing digit votes for the other side; a tie goes to the higher share.
+* **Even / Odd:** the HIGH % and LOW % (share of ticks ending on an even / odd digit). The HIGH % side is the one bought; a tie goes to the side of the most appearing digit.
+* **Only Ups / Only Downs:** the VOLATILITY (spread of the tick-to-tick change as a % of the price, last 30 ticks against the window). Only Ups + Only Downs is available while the recent volatility is at least `ONLY_VOL_RATIO` (1.0) times the window's. That is the one rule left on that basket.
+* The digit basket = Even/Odd side + Over/Under side (Even+Under 5, Odd+Over 4, Even+Over 4, Odd+Under 5) and is **available on every tick**. Only Ups + Only Downs (**both sides always bought**) is still prioritised.
+* The snapshot carries `basket_stats` for the AI tab. The older run-bias / pair analysis modules still exist in the backend (other endpoints and the MCP use them) but no longer decide entries.
+
+## Entry filters removed
+* No fresh-run trigger, no ranked-digit threshold, no run-bias levels, no minimum signal strength (`min_confidence` is ignored for baskets), no ticked/unticked digit bases (`basket_keys` is ignored), no "can it profit / positive expected value" test.
+* A basket is bought as soon as both proposals are valid (ask within the stake, payout above the ask). `basket_require_edge: true` brings the profit / expected-value test back.
+* Rise + Fall is no longer generated (nothing is tracked for it, and two opposing 1-tick contracts cannot profit at normal payouts). The engine can still price one if a backend sends it.
+* Kept on purpose (they protect money or data, they are not entry filters): the valid-quote check, the stop-loss check on the basket's cost, the signal-age limit, precision verification for digit entries, the market-hold rule (switch market only in overall profit), the recovery lock and the martingale.
+
+## AI tab
+* New **Basket stats** card (per market: Over/Under most / least digit, Even/Odd high % / low %, volatility, the baskets available). It replaces the Run bias and Two-tick pair frequency cards, which are deleted (`RunBiasCard.tsx`, `PairFrequencyCard.tsx`).
+* The four digit-base checkboxes are removed. The basket text describes the new logic. Other settings were left alone.
+
+## Files
+backend/src/basketStats.js (new), runBias.js, marketFeed.js, backend/test/twoBasket.check.mjs, runBias.check.mjs, digitFrequency.check.mjs; src/pages/bulk-trader/autoPilotEngine.ts, AiAgentPanel.tsx, analysis-types.ts, BasketStatsCard.tsx (new), RunBiasCard.tsx and PairFrequencyCard.tsx (deleted), __tests__/basket.spec.ts.
+**Deploy the new backend** (the AI needs `basket_stats`; an old backend sends no baskets and the AI says so).

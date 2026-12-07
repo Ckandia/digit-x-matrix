@@ -52,8 +52,8 @@ if (isPersistenceEnabled()) {
 }
 
 app.get('/health', (_req, res) => {
-    // basket_api: 2 = this backend sends basket_entry / basket_setup on the digit-pair signals (the 3-contract basket AI needs it)
-    res.json({ ok: true, persistence: isPersistenceEnabled(), analysis_symbols: DIGIT_SYMBOLS.length, basket_api: 2 });
+    // basket_api: 2 = this backend sends basket_entry / basket_setup on the digit-pair signals; 3 = it sends the two-contract basket candidates (basket_kind) the AI needs
+    res.json({ ok: true, persistence: isPersistenceEnabled(), analysis_symbols: DIGIT_SYMBOLS.length, basket_api: 3 });
 });
 
 // REST fallback / initial page-load snapshot for the Digit Matrix tab — the

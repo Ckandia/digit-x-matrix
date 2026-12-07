@@ -83,41 +83,45 @@ export function digitFrequency(digits) {
 }
 
 /**
- * Which of the four two-contract digit baskets each digit belongs to. The four sets split the ten digits exactly:
- *   Even + Under 5 = 0, 2, 4   Odd + Over 4 = 5, 7, 9   Even + Over 4 = 6, 8   Odd + Under 5 = 1, 3
- */
-export const BASE_OF_DIGIT = { 0: 'even_under5', 1: 'odd_under5', 2: 'even_under5', 3: 'odd_under5', 4: 'even_under5', 5: 'odd_over4', 6: 'even_over4', 7: 'odd_over4', 8: 'even_over4', 9: 'odd_over4' };
-const BASE_LABEL = { even_under5: 'Even + Under 5', odd_over4: 'Odd + Over 4', even_over4: 'Even + Over 4', odd_under5: 'Odd + Under 5' };
-
-/**
- * The digit basket the RANKED digits select. The most frequent, second-most frequent and third-most frequent digits are evaluated in order; every
- * digit belongs to exactly one basket (BASE_OF_DIGIT), so the basket that holds the most of the leading digits wins:
- *   leading digits 2, 4, 6: 2 and 4 both qualify for Even + Under 5 (6 would be Even + Over 4)  ->  Even + Under 5.
- * When every leading digit points to a different basket (1 - 1 - 1), the basket of the HIGHER-RANKED digit wins, so the order of the ranking decides.
- * It is NOT the favoured Even/Odd plus the favoured Over 4/Under 5 picked by their independent support scores, and it is never random. The least
- * frequent digit and the support scores are unchanged and are still reported; they do not pick the basket.
- * Recalculated from each market's own window, never hard-coded per market. Same return shape as before: { parity, size, key, reason }.
+ * The digit base the live favoured contracts select: the favoured one of Even / Odd + the favoured one of Over 4 / Under 5.
+ * One side of every opposite pair is always favoured when the window is not empty, so a base always exists. Never hard-coded per market:
+ * it is recalculated from each market's own window.
  */
 export function preferredBase(freq) {
-    if (!freq || !Array.isArray(freq.ranked) || freq.ranked.length < 3) return null;
-    const leading = freq.ranked.slice(0, 3); // 1st, 2nd, 3rd most frequent, in rank order
-    const tally = new Map();
-    leading.forEach((digit, rank) => {
-        const key = BASE_OF_DIGIT[digit];
-        const row = tally.get(key) ?? { key, count: 0, first_rank: rank, digits: [] };
-        row.count += 1;
-        row.digits.push(digit);
-        tally.set(key, row);
-    });
-    const best = [...tally.values()].sort((a, b) => b.count - a.count || a.first_rank - b.first_rank)[0];
-    const [parity, size] = best.key.split('_');
-    const tie = tally.size === leading.length; // all three point to different baskets: the rank order decided
-    return {
-        parity,
-        size,
-        key: best.key,
-        leading,
-        digits: best.digits,
-        reason: `leading digits ${leading.join(', ')}: ${best.digits.join(' and ')} qualif${best.digits.length === 1 ? 'ies' : 'y'} for ${BASE_LABEL[best.key]} (${best.count} of 3${tie ? '; every leading digit points to a different basket, so the highest-ranked digit decides' : ''})`,
-    };
+    if (!freq) return null;
+    const c = freq.contracts;
+    const parity = c.even.favoured ? 'even' : c.odd.favoured ? 'odd' : null;
+    const size = c.over4.favoured ? 'over4' : c.under5.favoured ? 'under5' : null;
+    if (!parity || !size) return null;
+    return { parity, size, key: `${parity}_${size}`, reason: `${parity} favoured (support ${c[parity].support}/4, share ${c[parity].share}%) + ${size} favoured (support ${c[size].support}/4, share ${c[size].share}%)` };
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// THE RANKED DIGIT COMBINATION (basket selection). Every digit belongs to exactly ONE of the four two-contract digit baskets:
+//   0, 2, 4 -> Even + Under 5      1, 3 -> Odd + Under 5      5, 7, 9 -> Odd + Over 4      6, 8 -> Even + Over 4
+// The 1st, 2nd and 3rd most frequent digits are evaluated IN RANK ORDER and each one votes for the combination it qualifies for on BOTH
+// conditions. A combination qualifies when at least 2 of the 3 leading digits belong to it: leading digits 2, 4, 6 select Even + Under 5
+// (2 and 4 qualify for both conditions). With three different combinations nothing qualifies (no digit basket, the AI waits). It is not
+// an independent score per contract: the combination is read from the digits themselves, so the two legs always agree with the digits.
+// ---------------------------------------------------------------------------------------------------------------------------------
+export const COMBO_OF_DIGIT = ['even_under5', 'odd_under5', 'even_under5', 'odd_under5', 'even_under5', 'odd_over4', 'even_over4', 'odd_over4', 'even_over4', 'odd_over4'];
+export const COMBO_LABEL = { even_under5: 'Even + Under 5', odd_over4: 'Odd + Over 4', even_over4: 'Even + Over 4', odd_under5: 'Odd + Under 5' };
+export const RANKED_MIN_VOTES = 2; // of the 3 leading digits
+
+/**
+ * @param {ReturnType<typeof digitFrequency>} freq
+ * @returns {null | { key: string, label: string, votes: number, digits: number[], top3: number[], combos: string[], reason: string }} null = nothing qualifies
+ */
+export function rankedCombination(freq) {
+    if (!freq || !Array.isArray(freq.ranked) || freq.ranked.length < 3) return null;
+    const top3 = freq.ranked.slice(0, 3);
+    const combos = top3.map(d => COMBO_OF_DIGIT[d]);
+    const votes = {};
+    for (const c of combos) votes[c] = (votes[c] ?? 0) + 1;
+    const key = Object.keys(votes).find(c => votes[c] >= RANKED_MIN_VOTES);
+    const ranking = `1st ${top3[0]} (${combos[0]}), 2nd ${top3[1]} (${combos[1]}), 3rd ${top3[2]} (${combos[2]})`;
+    if (!key) return null;
+    const digits = top3.filter(d => COMBO_OF_DIGIT[d] === key);
+    return { key, label: COMBO_LABEL[key], votes: votes[key], digits, top3, combos, reason: `${ranking}: ${digits.join(' and ')} qualify for both conditions of ${COMBO_LABEL[key]}` };
+}
+

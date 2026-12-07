@@ -42,70 +42,94 @@ assert.ok(Math.abs(m.p_up + m.p_down + m.p_flat - 1) < 1e-9);
 assert.equal(marketModel(Array(50).fill(100)).p_flat, 1);
 assert.equal(marketModel([]).steps, 0);
 
+// ---- what the backend tracks (basketStats) ----------------------------------------------------------------------------------------
+import { basketStats, volatility, ONLY_VOL_RATIO } from '../src/basketStats.js';
+import { digitFrequency } from '../src/digitFrequency.js';
+const mkDigits = list => digitFrequency(list);
+// Over/Under: the most appearing digit votes for its side, the least appearing digit votes for the other side
+let st = basketStats(mkDigits([...Array(40).fill(8), ...Array(30).fill(2), ...Array(25).fill(4), ...Array(5).fill(1), ...[0, 3, 5, 6, 7, 9].flatMap(d => Array(4).fill(d))]), [100, 100.1, 100.2]);
+assert.equal(st.over_under.most.digit, 8);
+assert.equal(st.over_under.side, 'over4', 'most appearing digit 8 votes over, the least appearing digit is under: both vote over');
+assert.equal(st.even_odd.side, 'even');
+assert.ok(st.even_odd.high.pct > st.even_odd.low.pct && st.even_odd.high.side === 'even' && st.even_odd.low.side === 'odd');
+assert.ok(Math.abs(st.even_odd.even_pct + st.even_odd.odd_pct - 100) < 0.05 && Math.abs(st.over_under.over_pct + st.over_under.under_pct - 100) < 0.05);
+assert.equal(st.base, 'even_over4');
+// a tie of the votes (most appearing 7 = over, least appearing 8 = over -> under) goes to the higher share
+st = basketStats(mkDigits([...Array(30).fill(7), ...Array(25).fill(9), ...Array(25).fill(5), ...[0, 1, 2, 3, 4, 6].flatMap(d => Array(6).fill(d)), ...Array(2).fill(8)]), [100, 100.1, 100.2]);
+assert.equal(st.over_under.most.digit, 7); assert.equal(st.over_under.least.digit, 8);
+assert.equal(st.over_under.side, 'over4', 'tie 1-1: over has the higher share');
+assert.equal(st.even_odd.side, 'odd');
+assert.equal(st.base, 'odd_over4');
+assert.equal(basketStats(null, []), null);
+// volatility: a calm window followed by wild ticks has a high recent/long ratio; the reverse is low
+const calm = Array.from({ length: 270 }, (_, i) => 100 + (i % 2) * 0.01);
+const wild = Array.from({ length: 30 }, (_, i) => 100 + (i % 2) * 0.5);
+assert.ok(volatility([...calm, ...wild]).ratio > ONLY_VOL_RATIO && volatility([...calm, ...wild]).high === true);
+assert.ok(volatility([...wild, ...calm]).ratio < ONLY_VOL_RATIO && volatility([...wild, ...calm]).high === false);
+assert.equal(volatility([100, 100.1]).high, false);
+
 // ---- the candidates ---------------------------------------------------------------------------------------------------------------
-// a zigzag market (up, down, up, ...) whose leading digits are 2, 4, 0, ending on EXACTLY two rising ticks whose digits (2, 0) are Even and Under 5
-const fx = body => {
+// last digits cycle so that the digit stats are known; the market is calm, then wild at the end (high volatility)
+const digitsBody = Array.from({ length: 296 }, (_, i) => [0, 2, 4, 2, 4, 6, 0, 2, 4, 1, 3, 2, 4, 0, 7, 2, 4, 0, 6, 2][i % 20]);
+const priceSeries = (body, tail) => {
+    // tail 'wild' = the last 30 ticks swing hard (recent volatility far above the window's); 'quiet' = a wild first half then a quiet last 150 ticks
     const n = body.length + 4;
-    const lv = i => (i < body.length ? (i % 2) * 0.1 : [0.1, 0, 0.1, 0.2][i - body.length]);
     const ds = [...body, 5, 7, 2, 0];
-    return Array.from({ length: n }, (_, i) => Number((100 + lv(i) + ds[i] / 100).toFixed(2)));
+    return Array.from({ length: n }, (_, i) => {
+        const swing = tail === 'wild' ? (i >= n - 30 ? 0.5 : 0.01) : tail === 'quiet' ? (i < n - 150 ? 0.5 : 0.005) : 0.01;
+        return Number((100 + (i % 2) * swing + ds[i] / 100).toFixed(2));
+    });
 };
-const weights = [0, 2, 4, 2, 4, 6, 0, 2, 4, 1, 3, 2, 4, 0, 7, 2, 4, 0, 6, 2];
-const digits = Array.from({ length: 296 }, (_, i) => weights[i % weights.length]);
-const scan = computeRunBias(fx(digits), 2);
-assert.ok(scan.model && scan.model.windows > 200, 'the scan carries the market model');
-const cands = computeBasketCandidates(scan, 'T');
-assert.ok(cands.length >= 1 && cands.length <= 3);
+const wildScan = computeRunBias(priceSeries(digitsBody, 'wild'), 2);
+const calmScan = computeRunBias(priceSeries(digitsBody, 'quiet'), 2);
+assert.ok(wildScan.basket_stats && wildScan.total === 300, 'the scan carries the basket stats and the tick count');
+const cands = computeBasketCandidates(wildScan, 'T');
 const kinds = cands.map(x => x.basket_kind);
-assert.equal(new Set(kinds).size, kinds.length, 'at most one candidate per kind: kinds are never combined');
+assert.deepEqual(kinds.sort(), ['digit', 'only'], 'high volatility: the digit basket and Only Ups + Only Downs');
 for (const x of cands) {
     assert.equal(x.basket_legs.length, 2, 'EXACTLY TWO contracts');
     assert.deepEqual(x.pair_types, x.basket_legs);
     assert.equal(x.contract_type, x.basket_legs[0]);
     assert.equal(x.family, 'run_bias');
     assert.equal(x.entry, true);
-    assert.ok(['digit', 'only', 'rise_fall'].includes(x.basket_kind));
-    assert.ok(String(x.run_id).includes(':basket:'));
+    assert.equal(x.basket_entry, true);
+    assert.ok(String(x.run_id).startsWith('300:basket:'), 'one new look per tick');
     assert.ok(x.audit && x.audit.kind === x.basket_kind && x.audit.legs.length === 2);
 }
 assert.deepEqual(BASKET_STAKE_SHARES, [0.5, 0.5]);
 const dig = cands.find(x => x.basket_kind === 'digit');
 const ow = cands.find(x => x.basket_kind === 'only');
-const rf = cands.find(x => x.basket_kind === 'rise_fall');
-assert.ok(dig && ow && rf, 'a market with ranked 0/2/4 digits ending on a fresh 2-tick rise makes all three candidates live');
-assert.equal(dig.pair_key, rankedCombination(scan.digits).key, 'the digit basket is the combination the RANKED digits select');
-assert.equal(dig.ranked_combo.key, dig.pair_key);
-assert.deepEqual(ow.basket_legs, ['RUNHIGH', 'RUNLOW']);
-assert.deepEqual(rf.basket_legs, ['CALL', 'PUT']);
-assert.equal(ow.pair_key, 'only_updown');
-assert.equal(rf.pair_key, 'rise_fall');
+assert.equal(dig.pair_key, wildScan.basket_stats.base, 'the digit basket is what the stats point to');
 assert.equal(dig.basket_model.p_digit.length, 10);
 assert.ok(Math.abs(dig.basket_model.p_digit.reduce((a, b) => a + b, 0) - 1) < 0.01, 'digit shares add up to 1');
-assert.equal(DIRECTIONAL_BASKETS.length, 2);
-assert.equal(computeRunSignals(scan, 'T').filter(x => x.basket_kind).length, cands.length);
+assert.deepEqual(ow.basket_legs, ['RUNHIGH', 'RUNLOW'], 'both sides');
+assert.equal(ow.pair_key, 'only_updown');
+assert.ok(ow.confidence >= 60 && ow.confidence <= 100);
+assert.equal(DIRECTIONAL_BASKETS.length, 1, 'Rise + Fall is no longer a basket');
+assert.ok(!cands.some(x => x.basket_kind === 'rise_fall'));
+// low volatility: only the digit basket, still available at once (no run, ranking or freshness filter)
+assert.deepEqual(computeBasketCandidates(calmScan, 'T').map(x => x.basket_kind), ['digit']);
+assert.equal(computeRunSignals(wildScan, 'T').filter(x => x.basket_kind).length, cands.length);
 // not enough ticks: no candidates
-assert.deepEqual(computeBasketCandidates(computeRunBias(fx(digits.slice(0, MIN_BASKET_SAMPLE - 24)), 2), 'T'), []);
-// ranked digits that name nothing: no digit basket (the AI waits)
-const mixed = Array.from({ length: 296 }, (_, i) => [2, 9, 6][i % 3]);
-assert.ok(!computeBasketCandidates(computeRunBias(fx(mixed), 2), 'T').some(x => x.basket_kind === 'digit'), 'three different combinations: no digit basket');
+assert.deepEqual(computeBasketCandidates(computeRunBias(priceSeries(digitsBody.slice(0, MIN_BASKET_SAMPLE - 10), 'wild'), 2), 'T'), []);
 
 // ---- the precision block ----------------------------------------------------------------------------------------------------------
 const ok = { dp: 2, source: 'deriv', inferred: 2, ok: true, reason: null };
 const bad = { dp: 2, source: 'fallback', inferred: null, ok: false, reason: 'precision unknown: test' };
-assert.ok(computeRunSignals(computeRunBias(fx(digits), 2, undefined, ok), 'T').some(x => x.basket_kind === 'digit' && x.entry === true));
-const sBad = computeRunSignals(computeRunBias(fx(digits), 2, undefined, bad), 'T');
+assert.ok(computeRunSignals(computeRunBias(priceSeries(digitsBody, 'wild'), 2, undefined, ok), 'T').some(x => x.basket_kind === 'digit' && x.entry === true));
+const sBad = computeRunSignals(computeRunBias(priceSeries(digitsBody, 'wild'), 2, undefined, bad), 'T');
 for (const x of sBad.filter(y => y.contract_type?.startsWith('DIGIT') || (y.pair_types ?? []).some(t => t.startsWith('DIGIT')))) {
     assert.equal(x.entry, false, 'digit entries are blocked while precision is not ok');
     assert.equal(x.precision_blocked, bad.reason);
     if (x.basket_entry !== undefined) assert.equal(x.basket_entry, false);
 }
 assert.ok(sBad.some(x => x.basket_kind === 'only' && x.entry === true), 'non-digit baskets are not affected by the digit precision');
-assert.equal(computeRunBias(fx(digits), 2, undefined, { ...ok, dp: 3 }).decimals, 3, 'with a precision record the digits use THAT precision');
+assert.equal(computeRunBias(priceSeries(digitsBody, 'wild'), 2, undefined, { ...ok, dp: 3 }).decimals, 3, 'with a precision record the digits use THAT precision');
 
 // the live feed: unverified until Deriv reports, then consistent; conflicts and a wrong decimal count block
 const feed = new MarketFeed();
 const sym = '1HZ10V';
-feed._rebuildWindow(sym, fx(digits));
+feed._rebuildWindow(sym, priceSeries(digitsBody, 'wild'));
 let pr = feed.getPrecision(sym);
 assert.equal(pr.ok, false); assert.equal(pr.source, 'fallback'); assert.match(pr.reason, /unknown/);
 assert.equal(feed.getSnapshot(sym).signals.filter(x => String(x.contract_type).startsWith('DIGIT') && x.family !== 'run_bias').length, 0, 'other digit signals are withheld while unverified');
