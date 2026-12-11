@@ -1,9 +1,7 @@
 // Pure checks for the digit frequency. Run: npm run check:digits
 import assert from 'node:assert/strict';
 import { preferredBase, digitFrequency, DIGIT_MIN_SUPPORT } from '../src/digitFrequency.js';
-import { computeRunBias, computeRunSignals as computeAllRunSignals, classifyDirection, basketFor } from '../src/runBias.js';
-// the older signals only: the two-contract basket candidates (basket_kind) are checked in twoBasket.check.mjs
-const computeRunSignals = (scan, symbol) => computeAllRunSignals(scan, symbol).filter(x => !x.basket_kind);
+import { computeRunBias, computeRunSignals, classifyDirection, basketFor } from '../src/runBias.js';
 
 const rep = (d, k) => new Array(k).fill(d);
 
@@ -96,7 +94,7 @@ const forced = (even, under5) => {
     const x = JSON.parse(JSON.stringify(pairScan));
     x.digits.contracts.even.favoured = even;
     x.digits.contracts.under5.favoured = under5;
-    return computeRunSignals(x, 'T').some(sg => sg.entry && sg.pair_key === 'even_under5' && !sg.single_basket && !sg.basket_kind);
+    return computeRunSignals(x, 'T').some(sg => sg.entry && sg.pair_key === 'even_under5' && !sg.single_basket);
 };
 assert.equal(forced(true, true), true, 'Even + Under 5 fires when the frequency favours both legs');
 assert.equal(forced(true, false), false, 'Even + Under 5 needs the frequency to favour Under 5 as well');
@@ -143,7 +141,7 @@ const withDir = (trend, steps, mutate = () => {}) => {
     x.direction_info = dir(trend, steps);
     x.direction = x.direction_info.direction;
     mutate(x);
-    return computeRunSignals(x, 'T').find(sg => sg.entry && sg.pair_key === 'even_under5' && !sg.single_basket && !sg.basket_kind);
+    return computeRunSignals(x, 'T').find(sg => sg.entry && sg.pair_key === 'even_under5' && !sg.single_basket);
 };
 const noDir = withDir('none', 'uuuuuu');
 assert.ok(noDir, 'the digit pair still fires with no confirmed trend');

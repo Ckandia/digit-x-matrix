@@ -1,8 +1,6 @@
 // Pure checks for the run-bias module: runs of 2 / 3+ ticks in a row in favour of a contract, analysed per level.
 import assert from 'node:assert/strict';
-import { classifyDirection, PAIR_PATTERNS, BASKET_BASE_KEYS, ONLY_RUN_PROFIT, MOMENTUM_TICKS, basketFor, replayBasket, replayPair, computeRunBias, computeRunSignals as computeAllRunSignals, favourFlags, runStats, settleAt, replayOutcomes, lastDigit, inferDecimals, LEVELS, FRESH_SLACK, ENTRY_DELAY } from '../src/runBias.js';
-// the older signals only: the two-contract basket candidates (basket_kind) are checked in twoBasket.check.mjs
-const computeRunSignals = (scan, symbol) => computeAllRunSignals(scan, symbol).filter(x => !x.basket_kind);
+import { classifyDirection, PAIR_PATTERNS, BASKET_BASE_KEYS, ONLY_RUN_PROFIT, MOMENTUM_TICKS, basketFor, replayBasket, replayPair, computeRunBias, computeRunSignals, favourFlags, runStats, settleAt, replayOutcomes, lastDigit, inferDecimals, LEVELS, FRESH_SLACK, ENTRY_DELAY } from '../src/runBias.js';
 
 const px = digits => digits.map((d, i) => Number((100 + i * 0.1 + d / 100).toFixed(2)));
 const row = (prices, key) => computeRunBias(prices, 2).rows.find(r => r.key === key);
@@ -181,7 +179,7 @@ const bp = computeRunBias(px(badPair), 2);
 assert.ok(bp.pairs.find(r => r.key === 'even_under5').levels[0].avg_net < 0);
 assert.ok(!computeRunSignals(bp, 'T').some(x => x.entry && x.pair_types && x.pair_types[0] === 'DIGITEVEN' && x.run.min_run === 2), 'a losing pair is not an entry');
 // a pair signal carries both contract types and its own run id
-const pairSigs = computeRunSignals(computeRunBias(px([...pairSeq, 8, 2, 4]), 2), 'T').filter(x => x.pair_types && !x.basket_kind); // the old pair signals (the two-contract basket candidates are tested separately)
+const pairSigs = computeRunSignals(computeRunBias(px([...pairSeq, 8, 2, 4]), 2), 'T').filter(x => x.pair_types);
 assert.ok(pairSigs.length > 0 && pairSigs.every(x => x.pair_types.length === 2 && x.family === 'run_bias'));
 for (const x of pairSigs.filter(y => y.entry)) assert.ok(String(x.run_id).endsWith(':pair'));
 
@@ -224,7 +222,7 @@ assert.ok(computeRunSignals(zigScan, 'T').filter(x => x.pair_key === 'fall_even'
 assert.equal(climbScan.trend, 'none');
 assert.ok(computeRunSignals(climbScan, 'T').filter(x => x.pair_key === 'rise_odd').every(x => !x.entry), 'no trend, no Rise + Odd entry');
 // every pair signal carries the chart direction and whether it is momentum (3 ticks in the trend's way) or drift
-for (const x of computeRunSignals(zigScan, 'T').filter(y => y.pair_types && !y.basket_kind)) assert.ok(['bullish', 'bearish', 'none'].includes(x.trend) && typeof x.momentum === 'boolean');
+for (const x of computeRunSignals(zigScan, 'T').filter(y => y.pair_types)) assert.ok(['bullish', 'bearish', 'none'].includes(x.trend) && typeof x.momentum === 'boolean');
 assert.ok(zigScan.rise_run >= 3 && zigScan.fall_run === 0);
 assert.ok(computeRunSignals(zigScan, 'T').filter(y => y.pair_key === 'rise_odd').every(y => y.momentum === true), 'a bullish chart with 3 rising ticks is momentum');
 // every pair signal carries its key
@@ -323,7 +321,7 @@ for (const s of computeRunSignals(scan, 'R_TEST')) {
             prices.push(price);
         }
         const scan = computeRunBias(prices, 2);
-        for (const sg of computeRunSignals(scan, 'X').filter(x => x.pair_types && !x.basket_kind)) {
+        for (const sg of computeRunSignals(scan, 'X').filter(x => x.pair_types)) {
             if (!BASKET_BASE_KEYS.includes(sg.pair_key)) {
                 assert.equal(sg.basket_entry, undefined, 'only the four digit bases carry a basket');
                 continue;

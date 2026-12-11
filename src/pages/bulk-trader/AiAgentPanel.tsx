@@ -13,6 +13,7 @@ import {
     CONTRACT_FAMILIES,
     TRADE_PAIRS,
     ALL_PAIR_KEYS,
+    BASKET_BASES,
     ALL_BASKET_KEYS,
     RISK_PRESETS,
     TAutoPilotConfig,
@@ -26,7 +27,7 @@ import { useStore } from '@/hooks/useStore';
 import { MessageTypes } from '@/external/bot-skeleton';
 import { getDurationTicks, mergeTradeRow } from './tradeHistory';
 import type { TRecoveryMode } from './autoPilotEngine';
-import { BasketStatsCard } from './BasketStatsCard';
+import { SimpleMarketCard } from './SimpleMarketCard';
 import { LearningEngine, makeProfileId, TLearningMode } from './learningEngine';
 import { keepScreenAwake } from './wakeLock';
 import { loadLiveRules } from './contractRules';
@@ -85,7 +86,6 @@ const AiAgentPanel = ({
     const [labRows, setLabRows] = useState<TLabRow[]>([]);
     const [limitNote, setLimitNote] = useState('');
     const { learnerRef, capStopLossRef, connectionRef, engineRef } = aiRuntime;
-    const runLoginIdRef = useRef<string | null>(null);
 
     // A new snapshot from the backend: a waiting AI looks at it right now instead of at its next poll, so a signal is bought on the next tick.
     useEffect(() => {
@@ -323,7 +323,6 @@ const AiAgentPanel = ({
 
         setStatus('connecting');
         try {
-            runLoginIdRef.current = activeLoginid ?? connectedLoginid ?? null;
             let connection = connectionRef.current;
             const on_wrong_account = !!activeLoginid && !!connection?.accountInfo && connection.accountInfo.loginid !== activeLoginid;
             if (!connection || !connection.isReady || on_wrong_account) {
@@ -376,9 +375,6 @@ const AiAgentPanel = ({
                 learnerRef.current,
                 {
                     onContract: contract => {
-                        // Guard: ignore contract updates that belong to a run started on a different account.
-                        const start_login = runLoginIdRef.current;
-                        if (start_login && activeLoginid && start_login !== activeLoginid) return;
                         setHistory(prev => mergeTradeRow(prev, contract));
                         const c = { ...contract, id: contract.id ?? contract.contract_id };
                         transactions.onBotContractEvent(c as never);
@@ -387,9 +383,7 @@ const AiAgentPanel = ({
                     },
                     onLog: logLine,
                     // Every settled trade goes into the journal with the AI's own context, so it can review itself.
-                    onSettled: s => {
-                        const start_login = runLoginIdRef.current;
-                        if (start_login && activeLoginid && start_login !== activeLoginid) return;
+                    onSettled: s =>
                         journalStore.addAi(
                             {
                                 id: s.contract_id,
@@ -405,8 +399,7 @@ const AiAgentPanel = ({
                                 source: 'ai',
                             },
                             { strategy: s.strategy, step: s.step, base_stake: s.base_stake, mode: s.mode, confidence: s.confidence, tag: s.tag }
-                        );
-                    },
+                        ),
                     // Before each pick the AI consults its own record: skip proven losers, rank lagging ones lower.
                     gate: () => journalStore.gate(journal_account),
                     feedLagMs: getFeedLagMs,
@@ -434,56 +427,6 @@ const AiAgentPanel = ({
 
     const handleStop = () => engineRef.current?.stop('stopped by user');
 
-    // --- Digit Galaxy (live scan grid) ---
-    const GALAXY_FAMILIES = [
-        { key: 'even_odd', label: 'Even / Odd', pick: (s: any) => (s.signals || []).find((x: any) => x.contract_type === 'DIGITEVEN' || x.contract_type === 'DIGITODD') },
-        { key: 'over_under', label: 'Over / Under', pick: (s: any) => (s.signals || []).find((x: any) => x.contract_type === 'DIGITOVER' || x.contract_type === 'DIGITUNDER') },
-        { key: 'matches_differs', label: 'Matches / Differs', pick: (s: any) => (s.signals || []).find((x: any) => x.contract_type === 'DIGITMATCH' || x.contract_type === 'DIGITDIFF') },
-        { key: 'rise_fall', label: 'Rise / Fall', pick: (s: any) => (s.signals || []).find((x: any) => x.contract_type === 'CALL' || x.contract_type === 'PUT') },
-        { key: 'runs', label: 'Only Ups / Downs', pick: (s: any) => (s.signals || []).find((x: any) => x.contract_type === 'RUNHIGH' || x.contract_type === 'RUNLOW') },
-    ] as const;
-    type TGalaxyFamily = (typeof GALAXY_FAMILIES)[number]['key'];
-    const [selectedSymbol, setSelectedSymbol] = useState<string>('1HZ10V');
-    const [selectedFamily, setSelectedFamily] = useState<TGalaxyFamily>('even_odd');
-    const galaxyMarkets = Object.keys(snapshots || {}).filter(s => /^1HZ\d+V$/.test(s)).sort((a,b)=> (parseInt(a.replace(/\D/g,''))||0)-(parseInt(b.replace(/\D/g,''))||0));
-    const marketList = galaxyMarkets.length ? galaxyMarkets : ['1HZ10V','1HZ15V','1HZ25V','1HZ30V','1HZ50V','1HZ75V','1HZ90V','1HZ100V'];
-    const familyToContract = (family: TGalaxyFamily, snap: any): { label: string; pct: number | null; basis: string } => {
-        const sig = GALAXY_FAMILIES.find(f=>f.key===family)?.pick(snap) as any;
-        if (sig) {
-            const pct = typeof sig.confidence === 'number' ? Math.max(0, Math.min(100, 50 + sig.confidence / 2)) : null;
-            return { label: sig.label || sig.contract_type || '?', pct, basis: sig.basis || localize('Live signal') };
-        }
-        // fallback from digit stats
-        const st = snap?.stats;
-        if (st && (family === 'even_odd' || family === 'over_under')) {
-            const even = (st.digit_percentages||[]).reduce((a:number,p:number,i:number)=>a+(i%2===0?(p||0):0),0);
-            if (family === 'even_odd') {
-                const side = even >= 50 ? localize('Even') : localize('Odd');
-                return { label: side, pct: Math.max(even, 100-even), basis: localize('From recent ticks') };
-            }
-            const over = (st.digit_percentages||[]).reduce((a:number,p:number,i:number)=>a+(i>4?(p||0):0),0);
-            const side = over >= 50 ? localize('Over 4') : localize('Under 5');
-            return { label: side, pct: Math.max(over,100-over), basis: localize('From recent ticks') };
-        }
-        return { label: '?', pct: null, basis: localize('Waiting for ticks?') };
-    };
-    const selectedSnap = (snapshots as any)[selectedSymbol] || {};
-    const selectedCell = familyToContract(selectedFamily, selectedSnap);
-    const sessionTrades = closed.length;
-    const sessionPL = closed.reduce((a,r)=>a + (r.profit||0), 0);
-    const marketLabel = (s:string) => `Volatility ${s.replace(/\D/g,'')} (1s)`;
-
-    // When the user taps a grid cell, load that family into the trading config (UI-only selection feeding existing config).
-    useEffect(() => {
-        if (!config || is_running) return;
-        const map: Record<string, string> = { even_odd: 'even_odd', over_under: 'over_under', rise_fall: 'rise_fall', runs: 'only_ups_downs' };
-        const mapped = map[selectedFamily];
-        if (mapped) {
-            setConfig(prev => (prev ? { ...prev, contract_families: [mapped] } : prev));
-        }
-        // matches/differs has no direct family toggle in the engine; leave existing families.
-    }, [selectedFamily, is_running]); // eslint-disable-line react-hooks/exhaustive-deps
-
     const closed = history.filter(r => !r.open);
 
     const bar = useMemo(() => {
@@ -495,145 +438,634 @@ const AiAgentPanel = ({
     }, [config, totalProfit]);
 
     return (
-        <section className='ai-agent-panel ai-galaxy'>
-            <div className='ai-galaxy__layout'>
-                <div className='ai-galaxy__board'>
-                    <div className='ai-galaxy__header'>
-                        <div className='ai-galaxy__spinner' aria-hidden='true' />
-                        <div>
-                            <h1 className='ai-galaxy__title'>{localize('Digit Galaxy')}</h1>
-                            <div className='ai-galaxy__subtitle'>
-                                {localize('Scanning {{m}} markets (1s) ? {{f}} contract families at once', { m: marketList.length, f: GALAXY_FAMILIES.length })} ? {localize('live data')}
-                            </div>
-                        </div>
-                    </div>
+        <section className='ai-agent-panel'>
+            <header className='ai-agent-panel__header'>
+                <h3>{localize('AI auto-trader')}</h3>
+                <p>
+                    <InfoNote text={localize('Reads your balance and sets the stake from a risk level. The backend reads the tick stream of every market and sends entry signals; the AI buys the strongest one on the very next tick, on 1 tick (Only Ups/Only Downs on 2). The stake grows only on a winning streak (reverse martingale) and returns to the base stake after a loss: there is no recovery ladder. The signal is a statistical description of recent ticks, not a win-probability estimate.')} />
+                </p>
+            </header>
 
-                    <div className='ai-galaxy__grid-head'>
-                        <span>{localize('Market')}</span>
-                        {GALAXY_FAMILIES.map(f => <span key={f.key}>{localize(f.label)}</span>)}
-                    </div>
+            {error && <div className='ai-agent-panel__error'>{error}</div>}
 
-                    <div className='ai-galaxy__rows'>
-                        {marketList.map(symbol => {
-                            const snap = (snapshots as any)[symbol] || {};
-                            const activeRow = symbol === selectedSymbol;
-                            return (
-                                <div key={symbol} className='ai-galaxy__row'>
-                                    <div className='ai-galaxy__market'>
-                                        <span className={`ai-galaxy__dot ${activeRow ? 'is-active' : ''}`} />
-                                        <span>{marketLabel(symbol)}</span>
-                                    </div>
-                                    {GALAXY_FAMILIES.map(f => {
-                                        const cell = familyToContract(f.key, snap);
-                                        const selected = activeRow && selectedFamily === f.key;
-                                        return (
-                                            <button
-                                                type='button'
-                                                key={f.key}
-                                                className={`ai-galaxy__cell ${selected ? 'is-selected' : ''}`}
-                                                onClick={() => { setSelectedSymbol(symbol); setSelectedFamily(f.key); }}
-                                            >
-                                                <span className='ai-galaxy__cell-side'>{cell.label}</span>
-                                                <span className='ai-galaxy__cell-pct'>{cell.pct != null ? `${cell.pct.toFixed(0)}%` : '?'}</span>
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                            );
-                        })}
-                    </div>
-
-                    <div className='ai-galaxy__note'>
-                        {localize('Percentages are past ticks, not win chances. Payouts differ by contract. Trading involves risk.')} {localize('Powered by Deriv.')}
-                    </div>
-                </div>
-
-                <div className='ai-galaxy__panel'>
-                    <h2 className='ai-galaxy__panel-title'>{localize('Trading panel')}</h2>
-
-                    <div className='ai-galaxy__selected'>
-                        <div className='ai-galaxy__selected-market'>{marketLabel(selectedSymbol)}</div>
-                        <div className='ai-galaxy__selected-side'>{selectedCell.label}</div>
-                        <div className='ai-galaxy__selected-share'>{selectedCell.pct != null ? localize('Seen {{p}}% in recent ticks', { p: selectedCell.pct.toFixed(0) }) : selectedCell.basis}</div>
-                    </div>
-
-                    {error && <div className='ai-agent-panel__error'>{error}</div>}
-
-                    <div className='ai-galaxy__field'>
-                        <span className='ai-galaxy__field-label'>{localize('Stake (USD)')}</span>
-                        <input
-                            type='number'
-                            className='ai-galaxy__input'
-                            value={config?.stake ?? ''}
-                            step={0.01}
-                            disabled={is_running || !config}
-                            onChange={e => updateField('stake', Number(e.target.value))}
-                        />
-                    </div>
-
-                    <div className='ai-galaxy__field'>
-                        <span className='ai-galaxy__field-label'>{localize('Duration (ticks)')}</span>
-                        <input type='number' className='ai-galaxy__input' value={1} disabled readOnly />
-                        <span className='ai-galaxy__field-hint'>{localize('Fixed to 1 tick for this mode.')}</span>
-                    </div>
-
-                    <div className='ai-galaxy__field-row'>
-                        <div className='ai-galaxy__field'>
-                            <span className='ai-galaxy__field-label'>{localize('Take profit')}</span>
-                            <input
-                                type='number'
-                                className='ai-galaxy__input'
-                                value={config?.take_profit ?? ''}
-                                step={0.01}
-                                disabled={is_running || !config}
-                                onChange={e => updateField('take_profit', Number(e.target.value))}
-                            />
-                        </div>
-                        <div className='ai-galaxy__field'>
-                            <span className='ai-galaxy__field-label'>{localize('Stop loss')}</span>
-                            <input
-                                type='number'
-                                className='ai-galaxy__input'
-                                value={config?.stop_loss ?? ''}
-                                step={0.01}
-                                disabled={is_running || !config}
-                                onChange={e => updateField('stop_loss', Number(e.target.value))}
-                            />
-                        </div>
-                    </div>
-
-                    <div className='ai-galaxy__account'>
-                        <span className={`ai-agent-panel__dot ai-agent-panel__dot--${connectionRef.current?.isReady ? 'on' : 'off'}`} />
-                        <span>
-                            {connectionRef.current?.isReady
-                                ? `${localize('Connected')} ? ${connectedLoginid || activeLoginid || '?'}`
-                                : (isConnecting ? localize('Connecting?') : (connectError || localize('Not connected')))}
+            {!is_running ? (
+                <div className='ai-agent-panel__card'>
+                    <div className='ai-agent-panel__card-top'>
+                        <span className='ai-agent-panel__card-title'>{localize('AI auto-trader')}</span>
+                        <span className='ai-agent-panel__balance'>
+                            {balance != null ? `${currency} ${balance.toFixed(2)}` : '—'}
+                            {balance != null && (
+                                <small style={{ marginLeft: 6, opacity: 0.7 }}>
+                                    {balanceLive ? localize('live') : localize('last known')}
+                                </small>
+                            )}
                         </span>
+                    </div>
+
+                    <div className='ai-agent-panel__connection'>
+                        <span
+                            className={`ai-agent-panel__dot ai-agent-panel__dot--${
+                                connectionRef.current?.isReady ? 'on' : 'off'
+                            }`}
+                        />
+                        {connectionRef.current?.isReady ? (
+                            <span>
+                                {localize('Connected')} — <strong>{connectedLoginid || activeLoginid || '—'}</strong>
+                                {connectedType ? ` (${connectedType})` : ''}
+                            </span>
+                        ) : (
+                            <span>
+                                {isConnecting
+                                    ? localize('Connecting…')
+                                    : connectError || (isAuthorized ? localize('Not connected') : localize('Log in to your Deriv account first.'))}
+                            </span>
+                        )}
                         {!connectionRef.current?.isReady && !isConnecting && (
-                            <button type='button' className='ai-agent-panel__retry' onClick={connectAccount}>{localize('Retry')}</button>
+                            <button type='button' className='ai-agent-panel__retry' onClick={connectAccount}>
+                                {localize('Retry')}
+                            </button>
                         )}
                     </div>
 
+                    <div className='ai-agent-panel__preset-row'>
+                        {RISK_LEVELS.map(level => (
+                            <button
+                                key={level.value}
+                                type='button'
+                                className={`ai-agent-panel__preset ${riskLevel === level.value ? 'ai-agent-panel__preset--active' : ''}`}
+                                disabled={status === 'connecting'}
+                                onClick={() => setRiskLevel(level.value)}
+                            >
+                                {localize(level.label)}
+                            </button>
+                        ))}
+                    </div>
+
+                    {config && (
+                        <div className='ai-agent-panel__fields'>
+                            <FieldBox
+                                label={localize('Stake ({{pct}}%)', { pct: RISK_PRESETS[riskLevel].stake_pct })}
+                                value={config.stake}
+                                disabled={status === 'connecting'}
+                                onChange={v => updateField('stake', v)}
+                            />
+                            {(config.recovery_mode ?? 'reverse') === 'reverse' ? (
+                                <>
+                                    <FieldBox
+                                        label={localize('Stake growth per win (x)')}
+                                        value={config.streak_multiplier ?? 1.8}
+                                        step={0.1}
+                                        disabled={status === 'connecting'}
+                                        onChange={v => updateField('streak_multiplier', v)}
+                                    />
+                                    <FieldBox
+                                        label={localize('Wins in a row before banking')}
+                                        value={config.max_streak ?? 3}
+                                        step={1}
+                                        disabled={status === 'connecting'}
+                                        onChange={v => updateField('max_streak', v)}
+                                    />
+                                </>
+                            ) : (
+                                <>
+                                    <FieldBox
+                                        label={localize('Martingale multiplier')}
+                                        value={config.martingale_multiplier}
+                                        step={0.1}
+                                        disabled={status === 'connecting'}
+                                        onChange={v => updateField('martingale_multiplier', v)}
+                                    />
+                                    <FieldBox
+                                        label={localize('Max recovery steps')}
+                                        value={config.max_steps}
+                                        step={1}
+                                        disabled={status === 'connecting'}
+                                        onChange={v => updateField('max_steps', v)}
+                                    />
+                                </>
+                            )}
+                            <FieldBox
+                                label={localize('Switch market after this many losses in a row')}
+                                value={config.switch_after_losses ?? 2}
+                                step={1}
+                                disabled={status === 'connecting' || config.stay_on_market !== true}
+                                onChange={v => updateField('switch_after_losses', v)}
+                            />
+                            <FieldBox
+                                label={localize('Switch market after this many seconds without an entry')}
+                                value={config.switch_wait_seconds ?? 45}
+                                step={5}
+                                disabled={status === 'connecting' || config.stay_on_market !== true}
+                                onChange={v => updateField('switch_wait_seconds', v)}
+                            />
+                            <FieldBox
+                                label={localize('Minimum signal strength (0-100, 20 = 60% measured)')}
+                                value={config.min_confidence ?? 0}
+                                step={5}
+                                disabled={status === 'connecting'}
+                                onChange={v => updateField('min_confidence', v)}
+                            />
+                            <FieldBox
+                                label={localize('Stop loss ({{pct}}%)', { pct: RISK_PRESETS[riskLevel].stop_loss_pct })}
+                                value={config.stop_loss}
+                                disabled={status === 'connecting'}
+                                onChange={v => updateField('stop_loss', v)}
+                            />
+                            <FieldBox
+                                label={localize('Take profit ({{pct}}%)', { pct: RISK_PRESETS[riskLevel].take_profit_pct })}
+                                value={config.take_profit}
+                                disabled={status === 'connecting'}
+                                onChange={v => updateField('take_profit', v)}
+                            />
+                            <FieldBox
+                                label={localize('Protect capital: first N trades (0 = off)')}
+                                value={config.protect_trades ?? 0}
+                                step={1}
+                                disabled={status === 'connecting'}
+                                onChange={v => updateField('protect_trades', Math.max(0, Math.floor(v)))}
+                            />
+                            <FieldBox
+                                label={localize('Slow-internet limit, ms (0 = off): no buying while slower')}
+                                value={config.max_latency_ms ?? DEFAULT_MAX_LATENCY_MS}
+                                step={50}
+                                disabled={status === 'connecting'}
+                                onChange={v => updateField('max_latency_ms', Math.max(0, Math.floor(v)))}
+                            />
+                            <FieldBox
+                                label={localize('Max live trades per hour (0 = no limit)')}
+                                value={config.max_trades_per_hour ?? 0}
+                                step={1}
+                                disabled={status === 'connecting'}
+                                onChange={v => updateField('max_trades_per_hour', Math.max(0, Math.floor(v)))}
+                            />
+                        </div>
+                    )}
+                    {config && (
+                        <div className='ai-agent-panel__hint'>
+                            <InfoNote text={(() => {
+                                const per_hour = Math.floor(config.max_trades_per_hour ?? 0);
+                                if (!(per_hour > 0) || config.stake <= 0) {
+                                    return localize('24-hour check: no trade cap is set, so the cost of a run is not bounded. Set Max live trades per hour.');
+                                }
+                                const n = per_hour * 24;
+                                const cost = config.stake * n * EXPECTED_LOSS_PER_STAKE;
+                                const bad = config.stake * (n * EXPECTED_LOSS_PER_STAKE + 3 * SPREAD_PER_STAKE * Math.sqrt(n));
+                                const growth = config.recovery_mode === 'martingale' || config.recovery_mode === 'reverse';
+                                return localize(
+                                    '24-hour check at {{n}} trades of {{stake}}: the payout alone is expected to cost about {{cost}}, a bad run about {{bad}}, against a stop loss of {{sl}}.{{growth}} This is a cost estimate at 0.83 payout and 50/50 trades, not a promise: a run is not expected to profit.',
+                                    {
+                                        n,
+                                        stake: config.stake,
+                                        cost: cost.toFixed(2),
+                                        bad: bad.toFixed(2),
+                                        sl: config.stop_loss,
+                                        growth: growth ? ' The stake method grows stakes, which these numbers do not cover: use Flat for a bounded run.' : '',
+                                    }
+                                );
+                            })()} />
+                        </div>
+                    )}
+
+                    <div className='ai-agent-panel__hint'>
+                        <InfoNote text={localize('Entries come from the backend: it reads the tick stream and flags a contract the moment consecutive ticks favour it in a market whose bias favours it: Even/Odd and Over 4/Under 5 on 2 AND on 3 ticks (Even 2,4,6; Odd 1,3,7; Over 4 5,8,9; Under 5 2,1,4), Only Ups/Only Downs from 2 ticks (both are bought together, and only when a winning side pays more than both stakes), Rise/Fall from 2 ticks (Rise and Only Ups only in a confirmed higher-high trend, Fall and Only Downs only in a lower-low trend, checked by the backend). The AI buys on the very next tick after the signal, across all markets. There is no recovery ladder and no paper test first.')} />
+                    </div>
+                    {is_running && (
+                        <div className='ai-agent-panel__hint'>
+                            {localize('Connection to Deriv')}: <strong>{latency === null ? '...' : Number.isFinite(latency) ? `${Math.round(latency)} ms` : localize('no answer')}</strong>{' '}
+                            {latency !== null && latency > (config?.max_latency_ms ?? DEFAULT_MAX_LATENCY_MS) && (config?.max_latency_ms ?? DEFAULT_MAX_LATENCY_MS) > 0 ? localize('(slow: the AI is not buying until it recovers)') : ''}
+                        </div>
+                    )}
+                    <div className='ai-agent-panel__hint'>
+                        <label style={{ display: 'block' }}>
+                            <input
+                                type='checkbox'
+                                checked={config?.basket_mode === true}
+                                disabled={!config || status === 'connecting'}
+                                onChange={e => config && setConfig({ ...config, basket_mode: e.target.checked, basket_keys: config.basket_keys ?? ALL_BASKET_KEYS })}
+                            />{' '}
+                            <strong>{localize('Basket: buy two contracts at the same time')}</strong>{' '}
+                            <InfoNote text={localize('ONE confirmed contract is enough: when Even, Odd, Over 4 or Under 5 has 2 ticks in a row and at least 2 of the 4 key digits (1st, 2nd, 3rd most and least frequent) back it, the AI buys the basket that contract belongs to (it adds the favoured contract of the other digit class). A full digit pair also fires. Each signal buys 3 contracts in the same tick, with no wait: the two digit contracts plus ONE directional contract chosen from the live chart: Only Ups / Only Downs when a confirmed trend is backed by the last 3 moves and 4 of the last 5 non-flat moves (stakes 40/40/20), Rise / Fall when a confirmed trend is backed by 3 of the last 5 moves (stakes 35/35/30). With no confirmed trend, or a trend that conflicts with the recent moves, there is NO DIRECTION and no basket is bought. All the contracts are priced first and bought together, or none. The stake is the TOTAL of the three. All three lose: total x1.5 next time. Some win but the net is a loss: same total. Net profit: back to the base total. Overrides Pairs only and the contract families while on.')} />
+                        </label>
+                        {config?.basket_mode === true && (
+                            <label style={{ display: 'block' }}>
+                                <input
+                                    type='checkbox'
+                                    checked={config.frequency_entry === true}
+                                    disabled={status === 'connecting'}
+                                    onChange={e => setConfig({ ...config, frequency_entry: e.target.checked })}
+                                />{' '}
+                                {localize('Simple entry')}{' '}
+                                <InfoNote text={localize('The AI scans every market and buys ONE basket of exactly two contracts at once, half of the stake each. Digits: the Even or Odd with the higher %, and the Over 4 or Under 5 that the most and the least appearing digits point to (they do not have to agree, so Even + Over 4 is possible). Only Ups + Only Downs: when the volatility is high, both sides are bought together. No run, trend or replay is waited for. Untick it to go back to the older 3-contract entry.')} />
+                            </label>
+                        )}
+                        {config?.basket_mode === true &&
+                            BASKET_BASES.map(base => (
+                                <label key={base.key} style={{ display: 'block', marginLeft: 18 }}>
+                                    <input
+                                        type='checkbox'
+                                        checked={(config.basket_keys ?? ALL_BASKET_KEYS).includes(base.key)}
+                                        disabled={status === 'connecting'}
+                                        onChange={e => {
+                                            const current = config.basket_keys ?? ALL_BASKET_KEYS;
+                                            const next = e.target.checked ? [...current, base.key] : current.filter(k => k !== base.key);
+                                            if (next.length === 0) return; // at least one base must stay ticked
+                                            setConfig({ ...config, basket_keys: Array.from(new Set(next)) });
+                                        }}
+                                    />{' '}
+                                    {localize(base.label)} ({localize('blind spot')} {base.blind})
+                                </label>
+                            ))}
+                        {config?.basket_mode === true && (
+                            <label style={{ display: 'block', marginLeft: 18 }}>
+                                <input
+                                    type='checkbox'
+                                    checked={config.basket_cover === true}
+                                    disabled={status === 'connecting'}
+                                    onChange={e => setConfig({ ...config, basket_cover: e.target.checked })}
+                                />{' '}
+                                <strong>{localize('Add a cover contract: Differs')}</strong>{' '}
+                                <InfoNote text={localize('A 4th contract in the basket: Differs from the least frequent digit (stakes 35/35/15/15 with Only Ups / Downs, 30/30/25/15 with Rise / Fall). It wins about 9 times in 10 but pays only a few percent, so it softens a losing basket instead of turning it into a win. Because it usually returns something, a losing basket then counts as a partial loss and the total stake stays the same instead of growing x1.5. It does not change the odds: every contract still has a negative expected value.')} />
+                            </label>
+                        )}
+                    </div>
+                    <div className='ai-agent-panel__hint'>
+                        <label style={{ display: 'block' }}>
+                            <input
+                                type='checkbox'
+                                checked={config?.pairs_only === true}
+                                disabled={!config || status === 'connecting'}
+                                onChange={e => config && setConfig({ ...config, pairs_only: e.target.checked, pair_keys: config.pair_keys ?? ALL_PAIR_KEYS })}
+                            />{' '}
+                            <strong>{localize('Pairs only: fire both contracts at the same time')}</strong>{' '}
+                            <InfoNote text={localize('The AI trades only the ticked pairs and buys both legs of a pair on the same tick, same market, same stake each; the two results count as one trade. A single contract is never bought in this mode. Not a hedge: you pay two stakes and each leg still pays under 2x, so a pair can lose both legs.')} />
+                        </label>
+                        {config?.pairs_only === true &&
+                            TRADE_PAIRS.map(pair => (
+                                <label key={pair.key} style={{ display: 'block', marginLeft: 18 }}>
+                                    <input
+                                        type='checkbox'
+                                        checked={(config.pair_keys ?? ALL_PAIR_KEYS).includes(pair.key)}
+                                        disabled={status === 'connecting'}
+                                        onChange={e => {
+                                            const current = config.pair_keys ?? ALL_PAIR_KEYS;
+                                            const next = e.target.checked ? [...current, pair.key] : current.filter(k => k !== pair.key);
+                                            if (next.length === 0) return; // at least one pair must stay ticked
+                                            setConfig({ ...config, pair_keys: Array.from(new Set(next)) });
+                                        }}
+                                    />{' '}
+                                    {localize(pair.label)}
+                                </label>
+                            ))}
+                    </div>
+                    <div className='ai-agent-panel__hint'>
+                        <label style={{ display: 'block' }}>
+                            <input
+                                type='checkbox'
+                                checked={config?.stay_on_market === true}
+                                disabled={!config || status === 'connecting'}
+                                onChange={e => config && setConfig({ ...config, stay_on_market: e.target.checked })}
+                            />{' '}
+                            <strong>{localize('After a loss, recover on the same market and pair')}</strong>{' '}
+                            <InfoNote text={localize('Off: the AI prefers the market traded least recently, so after a loss it moves to another market and contract. On: it stays on the same market and pair and switches only after the number of losses in a row, or the seconds without an entry, set below. A win frees it to pick any market again.')} />
+                        </label>
+                    </div>
+                    <div className='ai-agent-panel__hint'>
+                        <strong>{localize('Contracts the AI may trade')}</strong>{config?.pairs_only === true ? ` (${localize('not used while Pairs only is on')})` : ''}
+                        {CONTRACT_FAMILIES.map(family => {
+                            const ticked = (config?.contract_families ?? ALL_FAMILY_KEYS).includes(family.key);
+                            return (
+                                <label key={family.key} style={{ display: 'block' }}>
+                                    <input
+                                        type='checkbox'
+                                        checked={ticked}
+                                        disabled={!config || status === 'connecting'}
+                                        onChange={e => {
+                                            if (!config) return;
+                                            const current = config.contract_families ?? ALL_FAMILY_KEYS;
+                                            const next = e.target.checked ? [...current, family.key] : current.filter(k => k !== family.key);
+                                            if (next.length === 0) return; // at least one contract must stay ticked
+                                            setConfig({ ...config, contract_families: Array.from(new Set(next)) });
+                                        }}
+                                    />{' '}
+                                    {localize(family.label)}
+                                </label>
+                            );
+                        })}
+                        <label style={{ display: 'block' }}>
+                            <input
+                                type='checkbox'
+                                checked={config?.both_sides !== false}
+                                disabled={!config || status === 'connecting'}
+                                onChange={e => config && setConfig({ ...config, both_sides: e.target.checked })}
+                            />{' '}
+                            <InfoNote text={localize('Both sides: the AI buys Only Ups AND Only Downs together on the same market (same stake each). Every other contract is a single trade. The two results count as one trade. Careful: both can lose when the ticks neither only rise nor only fall, which is the usual case, so the doubled payout of the one that wins does not reliably cover the other.')} />
+                        </label>
+                        <label style={{ display: 'block' }}>
+                            <input
+                                type='checkbox'
+                                checked={config?.overlap_pairs !== false}
+                                disabled={!config || status === 'connecting'}
+                                onChange={e => config && setConfig({ ...config, overlap_pairs: e.target.checked })}
+                            />{' '}
+                            {localize('Pairs')}{' '}
+                            <InfoNote text={localize('When the last 2 or 3 digits all favour two contracts at once (0, 2, 4 are both even and under 5; 5, 7, 9 are both odd and over 4), the backend flags it and the AI buys both together, the way Only Ups and Only Downs are bought. This is not a hedge: both win on 3 digits, one wins on 4 digits and neither wins on 3, so you still pay two stakes and the odds do not change.')} />
+                        </label>
+                    </div>
+                    <label className='ai-agent-panel__hint'>
+                        {localize('Stake method')}{' '}
+                        <select
+                            value={config?.recovery_mode ?? 'martingale'}
+                            disabled={!config}
+                            onChange={e => config && setConfig({ ...config, recovery_mode: e.target.value as TRecoveryMode })}
+                        >
+                            <option value='martingale'>{localize('Martingale: bigger stake only after a loss (x multiplier), base stake after a win')}</option>
+                            <option value='reverse'>{localize('Reverse martingale: bigger stake after wins, base stake after a loss')}</option>
+                            <option value='flat'>{localize('Flat: same stake, no recovery')}</option>
+                        </select>
+                    </label>
+                    <p className='ai-agent-panel__hint'>
+                        <InfoNote text={localize('Conservative / Moderate / Aggressive change the stake sizes only (stake, stake growth, stop loss, take profit). They never change which contracts the AI trades. After 2 losses in a row the AI switches to a different contract.')} />
+                    </p>
+                    <p className='ai-agent-panel__hint'>
+                        <InfoNote text={localize('Contracts: Even/Odd, Over 4/Under 5, Rise/Fall and Only Ups/Only Downs (Touch/No Touch are not traded here). Rise and Only Ups need a higher-high and Fall and Only Downs a lower-low on the 1-tick chart first; the backend checks that before it sends the signal. Capital protection: for the first N trades the stake stays at the base stake and the run stops if it loses 3 base stakes. It reduces risk; it cannot guarantee profit.')} />
+                    </p>
+                    <details className='ai-agent-panel__hint'>
+                        <summary>{localize('AI playbook (your notes)')}</summary>
+                        <ul>
+                            {playbookLines().map(line => (
+                                <li key={line}>{localize(line)}</li>
+                            ))}
+                        </ul>
+                        <ul>
+                            {CONTRACT_NOTES.filter(n => !n.supported).map(n => (
+                                <li key={n.name}>
+                                    <strong>{n.name}</strong>: {n.unsupported_reason}
+                                </li>
+                            ))}
+                        </ul>
+                    </details>
+                    <label className='ai-agent-panel__hint'>
+                        <input
+                            type='checkbox'
+                            checked={selfReviewOn}
+                            disabled={status === 'connecting'}
+                            onChange={e => {
+                                setSelfReviewOn(e.target.checked);
+                                journalStore.setSelfReviewEnabled(e.target.checked);
+                            }}
+                        />{' '}
+                        <InfoNote text={localize('Let the AI use its self-review: it skips market and contract combinations its own past trades show are clearly losing, and ranks lagging ones lower. The full review is in the Journal tab.')} />
+                    </label>
+                    <label className='ai-agent-panel__hint'>
+                        {localize('Learning')}{' '}
+                        <select value={learnMode} onChange={e => setLearnMode(e.target.value as TLearningMode)}>
+                            <option value='learn'>{localize('Learn')}</option>
+                            <option value='edge_gate'>{localize('Only trade a proven edge (blocks live trades until proven)')}</option>
+                            <option value='off'>{localize('Off (signals only)')}</option>
+                        </select>
+                    </label>
                     <button
                         type='button'
-                        className={`ai-galaxy__toggle ${is_running ? 'is-running' : ''}`}
-                        disabled={status === 'connecting' || (!is_running && !config)}
-                        onClick={() => (is_running ? handleStop() : handleStart())}
+                        className='ai-agent-panel__hint'
+                        disabled={!config}
+                        onClick={async () => {
+                            if (!config) return;
+                            if (!learnerRef.current) {
+                                const created = new LearningEngine(await makeProfileId(activeLoginid || 'account'), learnMode);
+                                await created.syncFromBackend();
+                                learnerRef.current = created;
+                                setLearnInfo(created.summary());
+                            }
+                            const learner = learnerRef.current;
+                            const s = suggestLimits(learner, capStopLossRef.current || config.stop_loss);
+                            setConfig({ ...config, stop_loss: s.stop_loss, take_profit: s.take_profit });
+                            setLimitNote(s.reason);
+                            setLabRows(
+                                labReport(learner, s.take_profit / config.stake, s.stop_loss / config.stake, (config.recovery_mode ?? 'reverse') === 'reverse' ? 1 : config.martingale_multiplier, (config.recovery_mode ?? 'reverse') === 'reverse' ? 1 : config.max_steps)
+                            );
+                        }}
                     >
-                        {status === 'connecting' ? localize('Starting?') : is_running ? localize('Stop bot') : localize('Start bot')}
+                        {localize('AI: set take profit / stop loss and test')}
                     </button>
-
-                    <div className='ai-galaxy__session'>
-                        <div>{localize('Session')}: {sessionTrades} {localize('trades')}</div>
-                        <div>{localize('Profit / loss')}: <span className={sessionPL >= 0 ? 'is-win' : 'is-loss'}>{sessionPL >= 0 ? '+' : ''}{sessionPL.toFixed(2)} USD</span></div>
-                        {balance != null && <div className='ai-galaxy__session-balance'>{localize('Balance')}: {currency} {balance.toFixed(2)} {balanceLive ? `(${localize('live')})` : ''}</div>}
-                    </div>
-
-                    <div className='ai-galaxy__disclaimer'>
-                        {localize('Trading involves risk. Past signals do not predict future results.')} {localize('Powered by Deriv.')}
-                    </div>
+                    {limitNote && <span className='ai-agent-panel__hint'>{limitNote}</span>}
+                    {labRows.map(r => (
+                        <span key={r.label} className='ai-agent-panel__hint'>
+                            {r.label}: {r.n} trades, TP hit {(r.tp_hit * 100).toFixed(0)}% vs SL hit {(r.sl_hit * 100).toFixed(0)}%, avg{' '}
+                            {r.expectancy.toFixed(2)} stakes/session
+                            {r.verdict === 'illusion' && ' (more TP than SL hits, but still losing on average)'}
+                            {r.verdict === 'proven_edge' && ' (proven edge)'}
+                            {r.verdict === 'not_enough_data' && ' (need 30+ trades)'}
+                        </span>
+                    ))}
+                    {learnInfo && learnInfo.total_trades > 0 && (
+                        <span className='ai-agent-panel__hint'>
+                            {localize('Learned from {{n}} trades across {{c}} market/contract/time-frame combinations; {{p}} show a proven edge.', {
+                                n: learnInfo.total_trades,
+                                c: learnInfo.combinations,
+                                p: learnInfo.proven,
+                            })}
+                        </span>
+                    )}
+                    <button
+                        type='button'
+                        className='ai-agent-panel__start'
+                        disabled={!config || status === 'connecting'}
+                        onClick={handleStart}
+                    >
+                        {status === 'connecting' ? localize('Starting…') : localize('Start AI auto-trader')}
+                    </button>
+                    {stopReason && status === 'stopped' && (
+                        <span className='ai-agent-panel__hint'>
+                            {localize('Last run stopped: {{reason}}', { reason: stopReason })}
+                        </span>
+                    )}
                 </div>
-            </div>
+            ) : (
+                <div className='ai-agent-panel__card'>
+                    <div className='ai-agent-panel__card-top'>
+                        <span className='ai-agent-panel__card-title'>{localize('Running')}</span>
+                        <span className='ai-agent-panel__scanning'>{localize('scanning')}</span>
+                    </div>
+                    <div className={`ai-agent-panel__account${connectedLoginid && activeLoginid && connectedLoginid !== activeLoginid ? ' is-warning' : ''}`}>
+                        {localize('Trading on account')} <strong>{connectedLoginid || '—'}</strong>
+                        {connectedType ? ` (${connectedType})` : ''}
+                        {connectedLoginid && activeLoginid && connectedLoginid !== activeLoginid && (
+                            <>
+                                {' '}
+                                — {localize('the header now shows {{shown}}. The AI keeps trading on {{ai}} until you press Stop.', { shown: activeLoginid, ai: connectedLoginid })}
+                            </>
+                        )}
+                    </div>
+
+                    <div className='ai-agent-panel__stats-grid'>
+                        <dl className='ai-agent-panel__stat-box'>
+                            <dt>{localize('Balance')}</dt>
+                            <dd>
+                                {currency} {balance != null ? balance.toFixed(2) : '—'}
+                            </dd>
+                        </dl>
+                        <dl className='ai-agent-panel__stat-box'>
+                            <dt>{localize('Net profit')}</dt>
+                            <dd style={{ color: totalProfit >= 0 ? '#5dcaa5' : '#f0997b' }}>
+                                {totalProfit >= 0 ? '+' : ''}
+                                {totalProfit.toFixed(2)}
+                            </dd>
+                        </dl>
+                    </div>
+
+                    <div className='ai-agent-panel__ladder'>
+                        <div className='ai-agent-panel__ladder-title'>
+                            <span>
+                                {(config?.recovery_mode ?? 'reverse') === 'reverse'
+                                    ? localize('Win streak — stake step {{step}} of {{max}}', {
+                                          step: ladder.length ? ladder[ladder.length - 1].step : 1,
+                                          max: Math.floor(config?.max_streak ?? 3),
+                                      })
+                                    : localize('Recovery ladder — step {{step}} of {{max}}', {
+                                          step: ladder.length ? ladder[ladder.length - 1].step : 1,
+                                          max: config?.max_steps ?? 1,
+                                      })}
+                            </span>
+                            {ladder.length > 1 && (
+                                <span className='ai-agent-panel__ladder-loss-count'>
+                                    {localize('{{n}} loss', { n: ladder.length - 1 })}
+                                </span>
+                            )}
+                        </div>
+                        <div className='ai-agent-panel__ladder-rows'>
+                            {ladder.map((row, i) => (
+                                <div
+                                    key={i}
+                                    className={`ai-agent-panel__ladder-row ${
+                                        row.result === 'win'
+                                            ? 'ai-agent-panel__ladder-row--win'
+                                            : row.result === 'loss'
+                                              ? 'ai-agent-panel__ladder-row--loss'
+                                              : ''
+                                    }`}
+                                >
+                                    <span>
+                                        {row.step} · {row.symbol} · {row.label}
+                                        {row.tag === 'flipped' && <span className='ai-agent-panel__ladder-flip'>{'\u21ba flipped'}</span>}
+                                        {row.tag === 'switched' && <span className='ai-agent-panel__ladder-flip'>{'\u21c4 switched contract'}</span>}
+                                        {row.tag === 'streak' && <span className='ai-agent-panel__ladder-flip'>{'\u25b2 win streak'}</span>}
+                                        {row.tag === 'recovery' && <span className='ai-agent-panel__ladder-flip'>{'\u25b2 loss recovery'}</span>}
+                                    </span>
+                                    <span>
+                                        {row.result === undefined
+                                            ? `${row.stake.toFixed(2)} open`
+                                            : row.result === 'win'
+                                              ? `+${row.profit?.toFixed(2)} win`
+                                              : `${row.profit?.toFixed(2)} lost`}
+                                    </span>
+                                </div>
+                            ))}
+                        </div>
+                        <div className='ai-agent-panel__ladder-note'>
+                            {(config?.recovery_mode ?? 'reverse') === 'reverse'
+                                ? localize('The stake only grows after a win and goes back to the base stake after any loss.')
+                                : localize('Step {{max}} auto-stops the run — that is the ceiling, not a target.', {
+                                      max: config?.max_steps ?? 1,
+                                  })}
+                        </div>
+                    </div>
+
+                    {config && bar && (
+                        <>
+                            <div className='ai-agent-panel__bar-labels'>
+                                <span>{localize('Stop loss')}</span>
+                                <span>{localize('Take profit')}</span>
+                            </div>
+                            <div className='ai-agent-panel__bar-track'>
+                                <div
+                                    className='ai-agent-panel__bar-marker'
+                                    style={{ left: `${bar.marker_pct}%` }}
+                                />
+                                <div className='ai-agent-panel__bar-fill' style={{ width: `${bar.loss_pct}%` }} />
+                            </div>
+                            <div className='ai-agent-panel__bar-footer'>
+                                <span>-{config.stop_loss.toFixed(0)}</span>
+                                <span className='ai-agent-panel__bar-now'>
+                                    {localize('now: {{value}}', { value: totalProfit.toFixed(2) })}
+                                </span>
+                                <span>+{config.take_profit.toFixed(0)}</span>
+                            </div>
+                        </>
+                    )}
+
+                    <button type='button' className='ai-agent-panel__stop' onClick={handleStop}>
+                        {localize('Stop now')}
+                    </button>
+                </div>
+            )}
+
+            <SimpleMarketCard snapshots={snapshots} />
+
+            {(history.length > 0 || activity.length > 0) && (
+                <div className='ai-agent-panel__history'>
+                    <div className='ai-agent-panel__history-head'>
+                        <strong>{localize('AI trade results')}</strong>
+                        <span>
+                            {localize('{{n}} trades, {{w}} won, {{l}} lost, net {{p}}', {
+                                n: closed.length,
+                                w: closed.filter(r => r.profit > 0).length,
+                                l: closed.filter(r => r.profit <= 0).length,
+                                p: closed.reduce((a, r) => a + r.profit, 0).toFixed(2),
+                            })}
+                        </span>
+                        <button
+                            type='button'
+                            className='ai-agent-panel__retry'
+                            onClick={() => {
+                                setHistory([]);
+                                setActivity([]);
+                            }}
+                        >
+                            {localize('Clear')}
+                        </button>
+                    </div>
+                    {history.length > 0 && (
+                        <div className='ai-agent-panel__history-scroll'>
+                            <table className='ai-agent-panel__history-table'>
+                                <thead>
+                                    <tr>
+                                        <th>{localize('Time')}</th>
+                                        <th>{localize('Market')}</th>
+                                        <th>{localize('Contract')}</th>
+                                        <th>{localize('Ticks')}</th>
+                                        <th>{localize('Stake')}</th>
+                                        <th>{localize('P/L')}</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {history.map(r => (
+                                        <tr key={r.id}>
+                                            <td>{new Date(r.ts * 1000).toLocaleTimeString()}</td>
+                                            <td>{r.symbol}</td>
+                                            <td>{r.type}</td>
+                                            <td>{getDurationTicks(r) ?? '-'}</td>
+                                            <td>{r.stake.toFixed(2)}</td>
+                                            <td className={r.open ? '' : r.profit > 0 ? 'is-win' : 'is-loss'}>
+                                                {r.open ? localize('open') : r.profit.toFixed(2)}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                    {activity.length > 0 && (
+                        <div className='ai-agent-panel__activity'>
+                            <strong>{localize('Activity and errors')}</strong>
+                            {activity.map((a, i) => (
+                                <div key={`${a.ts}-${i}`} className={`ai-agent-panel__activity-line is-${a.kind}`}>
+                                    {new Date(a.ts).toLocaleTimeString()} {a.text}
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            )}
         </section>
     );
 };
