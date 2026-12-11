@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { observer } from 'mobx-react-lite';
 import { localize } from '@deriv-com/translations';
 import { useApiBase } from '@/hooks/useApiBase';
 import { getBulkRunStatus, startBulkRun, stopBulkRun, BulkTraderApiError } from './api';
@@ -19,7 +20,6 @@ import { useDigitSignals } from './useDigitSignals';
 import { getActiveToken } from './tokenStorage';
 import { useStore } from '@/hooks/useStore';
 import { MessageTypes } from '@/external/bot-skeleton';
-import TradeResults from './TradeResults';
 import { keepScreenAwake } from './wakeLock';
 import { tradeBus } from './tradeBus';
 import './bulk-trader.scss';
@@ -163,17 +163,20 @@ const BulkTrader = () => {
 
     const [runStatus, setRunStatus] = useState<TRunStatus | null>(null);
     const { run_panel, transactions, summary_card, journal } = useStore();
-    const [feed, setFeed] = useState(tradeBus.snapshot());
+    const runLoginIdRef = useRef<string | null>(null);
     useEffect(() => {
-        const off_feed = tradeBus.subscribe(() => setFeed(tradeBus.snapshot()));
         // Also mirror every bulk trade into the left run panel (Summary / Transactions). This mirror is kept
         // when the tab is left (replaced, never duplicated, on the next visit), because a run keeps trading
         // while another tab is open and its trades must still be recorded.
         bulk_mirror_off?.();
         const off_contract = tradeBus.onContract(contract => {
+            // Guard: never leak a contract into a different account's view after an account switch.
+            const start_login = runLoginIdRef.current;
+            if (start_login && activeLoginid && start_login !== activeLoginid) return;
             const c = { ...contract, id: contract.id ?? contract.contract_id };
             transactions.onBotContractEvent(c as never);
             summary_card.onBotContractEvent(c as never);
+            run_panel.onBotContractEvent(c as never);
         });
         const off_log = tradeBus.onLog((kind, text) =>
             journal.pushMessage(
@@ -185,10 +188,8 @@ const BulkTrader = () => {
             off_contract();
             off_log();
         };
-        return () => {
-            off_feed();
-        };
-    }, [transactions, summary_card, journal]);
+        return undefined;
+    }, [transactions, summary_card, journal, run_panel, activeLoginid]);
     const [runId, setRunId] = useState<string | null>(() => sessionStorage.getItem(STORAGE_KEY));
     const [hasAcceptedRisk, setHasAcceptedRisk] = useState(false);
     const [isStarting, setIsStarting] = useState(false);
@@ -386,12 +387,14 @@ const BulkTrader = () => {
         }
         setIsStarting(true);
         try {
+            runLoginIdRef.current = activeLoginid ?? null;
             run_panel.run_id = `bulk-${Date.now()}`;
             run_panel.toggleDrawer(true);
             const response = await startBulkRun(token, strategies);
             sessionStorage.setItem(STORAGE_KEY, response.run_id);
             setRunId(response.run_id);
         } catch (err) {
+            runLoginIdRef.current = null;
             setError(err instanceof BulkTraderApiError ? err.message : localize('Failed to start the bulk run.'));
         } finally {
             setIsStarting(false);
@@ -437,12 +440,15 @@ const BulkTrader = () => {
         if (connectionState === 'unconfigured') return localize('Analysis feed not configured');
         return localize('Reconnecting…');
     }, [connectionState]);
+    const total_at_risk = stake * Math.max(1, maxTrades) * (bothSides && opposite_type ? 2 : 1);
+    const session_trades = runStatus?.strategies?.reduce((a, s) => a + (s.trades || 0), 0) ?? 0;
+    const session_pl = runStatus?.strategies?.reduce((a, s) => a + (s.total_profit || 0), 0) ?? 0;
 
     const primary_matches_signal = Boolean(topSignal && topSignal.contract_type === contractType);
     const opposite_matches_signal = Boolean(topSignal && opposite_type && topSignal.contract_type === opposite_type);
 
     return (
-        <div className='bulk-trader' ref={rootRef}>
+        <div className={`bulk-trader ${run_panel.is_drawer_open ? 'bulk-trader--drawer-open' : ''}`} ref={rootRef}>
             <div className='bulk-trader__intro'>
                 <h3>{localize('Bulk Trades')}</h3>
                 <p>
@@ -765,107 +771,67 @@ const BulkTrader = () => {
             </div>
 
             {!is_running && (
-                <>
-                    <label
-                        className={[
-                            'bulk-trader__risk-check',
-                            hasAcceptedRisk && 'bulk-trader__risk-check--accepted',
-                            riskHighlight && 'bulk-trader__risk-check--highlight',
-                        ]
-                            .filter(Boolean)
-                            .join(' ')}
-                    >
-                        <input
-                            ref={riskCheckboxRef}
-                            type='checkbox'
-                            checked={hasAcceptedRisk}
-                            onChange={e => setHasAcceptedRisk(e.target.checked)}
-                        />
-                        <span className='bulk-trader__risk-check-label'>
-                            {localize(
-                                'I understand this will place real trades automatically on my account and I could lose some or all of my stake.'
-                            )}
-                        </span>
-                    </label>
-
-                    <div className='bulk-trader__action-row'>
-                        {opposite_type ? (
-                            <>
-                                <button
-                                    type='button'
-                                    className={[
-                                        'bulk-trader__action-btn',
-                                        'bulk-trader__action-btn--positive',
-                                        primary_matches_signal && 'bulk-trader__action-btn--signal-match',
-                                        start_not_ready && 'bulk-trader__action-btn--not-ready',
-                                    ]
-                                        .filter(Boolean)
-                                        .join(' ')}
-                                    disabled={start_disabled}
-                                    title={start_disabled_title}
-                                    onClick={() => guardedStart(contractType)}
-                                >
-                                    {isStarting ? localize('Starting…') : `${localize('Bulk')} ${CONTRACT_TYPE_LABELS[contractType]}`}
-                                </button>
-
-                                <button
-                                    type='button'
-                                    className='bulk-trader__action-btn bulk-trader__action-btn--ai'
-                                    disabled={!topSignal}
-                                    onClick={() => topSignal && applySignal(topSignal)}
-                                    title={localize('Apply the current AI signal to the form above')}
-                                >
-                                    {localize('AI')}: {topSignal ? topSignal.label : localize('—')}
-                                </button>
-
-                                <button
-                                    type='button'
-                                    className={[
-                                        'bulk-trader__action-btn',
-                                        'bulk-trader__action-btn--negative',
-                                        opposite_matches_signal && 'bulk-trader__action-btn--signal-match',
-                                        start_not_ready && 'bulk-trader__action-btn--not-ready',
-                                    ]
-                                        .filter(Boolean)
-                                        .join(' ')}
-                                    disabled={start_disabled}
-                                    title={start_disabled_title}
-                                    onClick={() => guardedStart(opposite_type)}
-                                >
-                                    {isStarting
-                                        ? localize('Starting…')
-                                        : `${localize('Bulk')} ${CONTRACT_TYPE_LABELS[opposite_type]}`}
-                                </button>
-                            </>
-                        ) : (
-                            <button
-                                type='button'
-                                className={[
-                                    'bulk-trader__action-btn',
-                                    'bulk-trader__action-btn--positive',
-                                    'bulk-trader__action-btn--wide',
-                                    primary_matches_signal && 'bulk-trader__action-btn--signal-match',
-                                    start_not_ready && 'bulk-trader__action-btn--not-ready',
-                                ]
-                                    .filter(Boolean)
-                                    .join(' ')}
-                                disabled={start_disabled}
-                                title={start_disabled_title}
-                                onClick={() => guardedStart()}
-                            >
-                                {isStarting ? localize('Starting…') : localize('Start bulk run')}
-                            </button>
+                <label
+                    className={[
+                        'bulk-trader__risk-check',
+                        hasAcceptedRisk && 'bulk-trader__risk-check--accepted',
+                        riskHighlight && 'bulk-trader__risk-check--highlight',
+                    ]
+                        .filter(Boolean)
+                        .join(' ')}
+                >
+                    <input
+                        ref={riskCheckboxRef}
+                        type='checkbox'
+                        checked={hasAcceptedRisk}
+                        onChange={e => setHasAcceptedRisk(e.target.checked)}
+                    />
+                    <span className='bulk-trader__risk-check-label'>
+                        {localize(
+                            'I understand this will place real trades automatically on my account and I could lose some or all of my stake.'
                         )}
-                    </div>
-
-                    {start_disabled_reasons.length > 0 && (
-                        <div className='bulk-trader__disabled-hint'>
-                            {localize('Can\'t start yet — ')}
-                            {start_disabled_reasons.join(localize(' · '))}
-                        </div>
-                    )}
-                </>
+                    </span>
+                </label>
             )}
+
+            <div className='bulk-trader__action-row'>
+                <button
+                    type='button'
+                    className={[
+                        'bulk-trader__action-btn',
+                        is_running ? 'bulk-trader__action-btn--negative' : 'bulk-trader__action-btn--positive',
+                        'bulk-trader__action-btn--wide',
+                        !is_running && primary_matches_signal && 'bulk-trader__action-btn--signal-match',
+                        !is_running && start_not_ready && 'bulk-trader__action-btn--not-ready',
+                    ]
+                        .filter(Boolean)
+                        .join(' ')}
+                    disabled={isStarting}
+                    title={!is_running ? start_disabled_title : undefined}
+                    onClick={() => (is_running ? handleStopAll() : guardedStart())}
+                >
+                    {is_running ? localize('Stop') : isStarting ? localize('Starting...') : localize('Start / Place {{n}} trades', { n: Math.max(1, maxTrades) })}
+                </button>
+            </div>
+
+            {!is_running && start_disabled_reasons.length > 0 && (
+                <div className='bulk-trader__disabled-hint'>
+                    {localize("Can't start yet - ")}
+                    {start_disabled_reasons.join(', ')}
+                </div>
+            )}
+
+            <div className='bulk-trader__total-risk'>
+                <span>{localize('Total at risk')}: <strong>{total_at_risk.toFixed(2)} USD</strong></span>
+                <span className='bulk-trader__total-risk-note'>{localize('stake x number of trades{{sides}}', { sides: bothSides && opposite_type ? localize(' x 2 sides') : '' })}</span>
+            </div>
+
+            <div className='bulk-trader__session-line'>
+                <span>{localize('Session')}: {session_trades} {localize('trades')}</span>
+                <span className={session_pl >= 0 ? 'bulk-trader__profit' : 'bulk-trader__loss'}>
+                    {localize('Profit / loss')}: {session_pl >= 0 ? '+' : ''}{session_pl.toFixed(2)} USD
+                </span>
+            </div>
 
             <div className='bulk-trader__footer-row'>
                 <span className={`bulk-trader__status-pill bulk-trader__status-pill--${is_running ? 'running' : 'idle'}`}>
@@ -941,10 +907,8 @@ const BulkTrader = () => {
                     </table>
                 </div>
             )}
-
-            <TradeResults rows={feed.rows} activity={feed.activity} onClear={() => tradeBus.clear()} />
         </div>
     );
 };
 
-export default BulkTrader;
+export default observer(BulkTrader);

@@ -1,12 +1,10 @@
 .ai-trader {
     padding: 16px;
-    max-width: 720px;
+    max-width: 1280px;
     margin: 0 auto;
     background: #0b0b10;
     color: #f4f4f6;
     border-radius: 8px;
-    // Same fix as the Bulk Trades tab: the tab body has no fixed height, so
-    // cap this one to the visible area to let it scroll.
     max-height: calc(100vh - 18rem);
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -14,6 +12,12 @@
 
     @media (max-width: 1024px) {
         max-height: calc(100vh - 13rem);
+    }
+
+    &--drawer-open {
+        @media (min-width: 1024px) {
+            margin-right: 380px;
+        }
     }
 
     &__risk {
@@ -28,6 +32,7 @@
         border-radius: 8px;
         padding: 10px 12px;
         cursor: pointer;
+        margin-bottom: 12px;
 
         &--accepted {
             border-color: #1d9e75;
