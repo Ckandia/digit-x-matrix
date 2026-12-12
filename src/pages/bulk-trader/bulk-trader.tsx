@@ -19,10 +19,23 @@ import { useDigitSignals } from './useDigitSignals';
 import { getActiveToken } from './tokenStorage';
 import { useStore } from '@/hooks/useStore';
 import { MessageTypes } from '@/external/bot-skeleton';
-import TradeResults from './TradeResults';
+import { BulkTradeBox } from './BulkTradeBox';
+import { longMarket, shortMarket } from './gridData';
+import { totalAtRisk } from './tradeMath';
+import { useTrayOpen } from './trayAware';
 import { keepScreenAwake } from './wakeLock';
 import { tradeBus } from './tradeBus';
+import './dm-theme.scss';
 import './bulk-trader.scss';
+
+const DIGIT_CHIPS: [string, string][] = [
+    ['DIGITEVEN', 'Even'],
+    ['DIGITODD', 'Odd'],
+    ['DIGITOVER', 'Over'],
+    ['DIGITUNDER', 'Under'],
+    ['DIGITMATCH', 'Matches'],
+    ['DIGITDIFF', 'Differs'],
+];
 
 const STORAGE_KEY = 'bulk_trader_run_id';
 let bulk_mirror_off: (() => void) | null = null;
@@ -162,7 +175,8 @@ const BulkTrader = () => {
     const [showAdvanced, setShowAdvanced] = useState(false);
 
     const [runStatus, setRunStatus] = useState<TRunStatus | null>(null);
-    const { run_panel, transactions, summary_card, journal } = useStore();
+    const { run_panel, transactions, summary_card, journal, client } = useStore();
+    const tray_open = useTrayOpen();
     const [feed, setFeed] = useState(tradeBus.snapshot());
     useEffect(() => {
         const off_feed = tradeBus.subscribe(() => setFeed(tradeBus.snapshot()));
@@ -233,6 +247,9 @@ const BulkTrader = () => {
 
     const contract_meta = CONTRACT_TYPE_OPTIONS.find(c => c.value === contractType);
     const spec = SPECS[contractType] ?? specOf('DIGITEVEN');
+    const contractLabel = contract_meta?.label ?? contractType;
+    const sessionCurrency = client?.currency || 'USD';
+    const sessionProfit = feed.rows.reduce((sum, r) => sum + (typeof r.profit === 'number' && !r.open ? r.profit : 0), 0);
     const uses_barrier_offset = spec.family === 'higher_lower' || spec.family === 'touch';
     const fixed_ticks = tickCandidates(spec, durationTicks);
     const duration_is_fixed = spec.family === 'multiplier' || Boolean(spec.ticks);
@@ -442,7 +459,7 @@ const BulkTrader = () => {
     const opposite_matches_signal = Boolean(topSignal && opposite_type && topSignal.contract_type === opposite_type);
 
     return (
-        <div className='bulk-trader' ref={rootRef}>
+        <div className={`bulk-trader dm-page${tray_open ? ' dm-tray-open' : ''}`} ref={rootRef}>
             <div className='bulk-trader__intro'>
                 <h3>{localize('Bulk Trades')}</h3>
                 <p>
@@ -486,18 +503,28 @@ const BulkTrader = () => {
             <div className='bulk-trader__console'>
                 <div className='bulk-trader__panel'>
                     <div className='bulk-trader__field-row'>
-                        <label className='bulk-trader__field'>
-                            <span>{localize('MARKET')}</span>
-                            <select value={symbol} onChange={e => setSymbol(e.target.value)} disabled={is_running}>
-                                {SYMBOL_OPTIONS.map(opt => (
-                                    <option key={opt.value} value={opt.value}>
-                                        {opt.label}
-                                    </option>
-                                ))}
-                            </select>
-                        </label>
+                        <div className='bulk-trader__field dm-fullrow' role='group' aria-label={localize('Market')}>
+                                <span>{localize('MARKET')}</span>
+                                <div className='dm-chips'>
+                                    {SYMBOL_OPTIONS.map(o => (
+                                        <button key={o.value} type='button' className={`dm-chip${symbol === o.value ? ' is-on' : ''}`} aria-pressed={symbol === o.value} disabled={is_running} onClick={() => setSymbol(o.value)}>
+                                            {shortMarket(o.value)}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
 
-                        <label className='bulk-trader__field'>
+                        <div className='bulk-trader__field dm-fullrow' role='group' aria-label={localize('Contract')}>
+                                <span>{localize('CONTRACT')}</span>
+                                <div className='dm-chips'>
+                                    {DIGIT_CHIPS.map(([value, label]) => (
+                                        <button key={value} type='button' className={`dm-chip${contractType === value ? ' is-on' : ''}`} aria-pressed={contractType === value} disabled={is_running} onClick={() => setContractType(value as typeof contractType)}>
+                                            {localize(label)}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                            <label className='bulk-trader__field'>
                             <span>{localize('STRATEGY')}</span>
                             <select
                                 value={contractType}
@@ -726,32 +753,29 @@ const BulkTrader = () => {
                                 </label>
                             )}
 
-                            <label className='bulk-trader__field'>
-                                <span>{localize('Take profit (USD)')}</span>
-                                <input
-                                    type='number'
-                                    min={0}
-                                    step={0.01}
-                                    value={takeProfit ?? ''}
-                                    onChange={e => setTakeProfit(e.target.value ? Number(e.target.value) : undefined)}
-                                    disabled={is_running || !stopWin}
-                                />
-                            </label>
-
-                            <label className='bulk-trader__field'>
-                                <span>{localize('Stop loss (USD)')}</span>
-                                <input
-                                    type='number'
-                                    min={0}
-                                    step={0.01}
-                                    value={stopLoss ?? ''}
-                                    onChange={e => setStopLoss(e.target.value ? Number(e.target.value) : undefined)}
-                                    disabled={is_running}
-                                />
-                            </label>
                         </div>
                     )}
-                </div>
+                    <BulkTradeBox
+                        market={longMarket(symbol)}
+                        contract={contractLabel}
+                        trades={maxTrades}
+                        onTrades={setMaxTrades}
+                        takeProfit={takeProfit}
+                        stopLoss={stopLoss}
+                        onTakeProfit={setTakeProfit}
+                        onStopLoss={setStopLoss}
+                        takeProfitDisabled={!stopWin}
+                        atRisk={totalAtRisk(Number(stake), Math.max(1, Number(maxTrades) || 1), bothSides)}
+                        atRiskNote={[bothSides ? localize('Both sides: 2 contracts on every trade') : '', moneyManagement !== 'flat' ? localize('Before any stake increase from money management') : ''].filter(Boolean).join(' · ') || null}
+                        currency={sessionCurrency}
+                        running={is_running}
+                        toggleLabel={isStarting ? localize('Starting…') : is_running ? localize('Stop') : burstMode ? localize('Place {{n}} trades', { n: maxTrades }) : localize('Start bulk run')}
+                        toggleDisabled={is_running ? false : Boolean(isStarting) || Boolean(start_disabled)}
+                        onToggle={() => (is_running ? handleStopAll() : guardedStart())}
+                        sessionTrades={feed.rows.length}
+                        sessionProfit={sessionProfit}
+                    />
+                    </div>
 
                 <div className='bulk-trader__panel bulk-trader__panel--matrix'>
                     <DigitGrid
@@ -788,75 +812,7 @@ const BulkTrader = () => {
                         </span>
                     </label>
 
-                    <div className='bulk-trader__action-row'>
-                        {opposite_type ? (
-                            <>
-                                <button
-                                    type='button'
-                                    className={[
-                                        'bulk-trader__action-btn',
-                                        'bulk-trader__action-btn--positive',
-                                        primary_matches_signal && 'bulk-trader__action-btn--signal-match',
-                                        start_not_ready && 'bulk-trader__action-btn--not-ready',
-                                    ]
-                                        .filter(Boolean)
-                                        .join(' ')}
-                                    disabled={start_disabled}
-                                    title={start_disabled_title}
-                                    onClick={() => guardedStart(contractType)}
-                                >
-                                    {isStarting ? localize('Starting…') : `${localize('Bulk')} ${CONTRACT_TYPE_LABELS[contractType]}`}
-                                </button>
-
-                                <button
-                                    type='button'
-                                    className='bulk-trader__action-btn bulk-trader__action-btn--ai'
-                                    disabled={!topSignal}
-                                    onClick={() => topSignal && applySignal(topSignal)}
-                                    title={localize('Apply the current AI signal to the form above')}
-                                >
-                                    {localize('AI')}: {topSignal ? topSignal.label : localize('—')}
-                                </button>
-
-                                <button
-                                    type='button'
-                                    className={[
-                                        'bulk-trader__action-btn',
-                                        'bulk-trader__action-btn--negative',
-                                        opposite_matches_signal && 'bulk-trader__action-btn--signal-match',
-                                        start_not_ready && 'bulk-trader__action-btn--not-ready',
-                                    ]
-                                        .filter(Boolean)
-                                        .join(' ')}
-                                    disabled={start_disabled}
-                                    title={start_disabled_title}
-                                    onClick={() => guardedStart(opposite_type)}
-                                >
-                                    {isStarting
-                                        ? localize('Starting…')
-                                        : `${localize('Bulk')} ${CONTRACT_TYPE_LABELS[opposite_type]}`}
-                                </button>
-                            </>
-                        ) : (
-                            <button
-                                type='button'
-                                className={[
-                                    'bulk-trader__action-btn',
-                                    'bulk-trader__action-btn--positive',
-                                    'bulk-trader__action-btn--wide',
-                                    primary_matches_signal && 'bulk-trader__action-btn--signal-match',
-                                    start_not_ready && 'bulk-trader__action-btn--not-ready',
-                                ]
-                                    .filter(Boolean)
-                                    .join(' ')}
-                                disabled={start_disabled}
-                                title={start_disabled_title}
-                                onClick={() => guardedStart()}
-                            >
-                                {isStarting ? localize('Starting…') : localize('Start bulk run')}
-                            </button>
-                        )}
-                    </div>
+                    
 
                     {start_disabled_reasons.length > 0 && (
                         <div className='bulk-trader__disabled-hint'>
@@ -889,9 +845,7 @@ const BulkTrader = () => {
                         <span>
                             {localize('Running on account')} <strong>{activeLoginid}</strong>
                         </span>
-                        <button type='button' className='bulk-trader__stop-all-btn' onClick={handleStopAll}>
-                            {localize('Stop all')}
-                        </button>
+                        
                     </div>
 
                     <table className='bulk-trader__table'>
@@ -941,8 +895,6 @@ const BulkTrader = () => {
                     </table>
                 </div>
             )}
-
-            <TradeResults rows={feed.rows} activity={feed.activity} onClear={() => tradeBus.clear()} />
         </div>
     );
 };

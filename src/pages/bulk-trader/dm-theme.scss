@@ -1,0 +1,369 @@
+@import url('https://fonts.googleapis.com/css2?family=Exo+2:wght@400;600;800&display=swap');
+
+// Digit Matrix look for the AI tab and the Bulk Trader tab (shared). Scoped to .dm-page so nothing else in the app is touched.
+.dm-page {
+    --dm-bg: #0d0b14;
+    --dm-card: #1b1729;
+    --dm-line: #3d3658;
+    --dm-line-soft: #322c4a;
+    --dm-accent: #ffb86b;
+    --dm-accent-bg: #4a2f1c;
+    --dm-blue: #7fd4ff;
+    --dm-lilac: #c5a3ff;
+    --dm-text: #fff;
+    --dm-muted: #b9b2d0;
+    --dm-tray: 38rem; // the open tray's width (36.6rem) plus a gap
+    --dm-tray-bar: 7rem; // phones: the tray's bar at the bottom of the screen
+
+    font-family: 'Exo 2', system-ui, sans-serif;
+    color: var(--dm-text);
+    box-sizing: border-box;
+
+    // The tray (Summary / Transactions / Journal) is a panel fixed to the right on desktop: leave room for it so it never covers the trading panel.
+    @media (min-width: 1025px) {
+        &.dm-tray-open {
+            padding-inline-end: var(--dm-tray);
+        }
+    }
+    // Phones and tablets: the page needs room under it for the bottom sheet and the tray bar.
+    @media (max-width: 1024px) {
+        padding-bottom: calc(var(--dm-tray-bar) + 9rem);
+    }
+
+    // ---- layout ---------------------------------------------------------------------------------------------------------------
+    .dm-split {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 34rem;
+        gap: 20px;
+        align-items: start;
+        @media (max-width: 1024px) {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+    .dm-main {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-width: 0;
+    }
+    .dm-hero {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        h1 {
+            margin: 0;
+            font-size: 30px;
+            font-weight: 800;
+            color: var(--dm-text);
+            @media (max-width: 600px) {
+                font-size: 24px;
+            }
+        }
+        &__sub {
+            font-size: 14px;
+            color: var(--dm-muted);
+        }
+    }
+    .dm-ring {
+        width: 60px;
+        height: 60px;
+        flex: none;
+        border-radius: 50%;
+        border: 4px solid var(--dm-line);
+        border-top-color: var(--dm-accent);
+        box-sizing: border-box;
+        &.is-live {
+            animation: dm-spin 2s linear infinite;
+        }
+    }
+    @keyframes dm-spin {
+        to {
+            transform: rotate(360deg);
+        }
+    }
+    .dm-disclaimer {
+        font-size: 12px;
+        color: #a49cbe;
+    }
+
+    // ---- market grid ----------------------------------------------------------------------------------------------------------
+    .dm-grid {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        overflow-x: auto;
+        &__row {
+            display: grid;
+            grid-template-columns: 110px repeat(5, minmax(76px, 1fr));
+            gap: 8px;
+            min-height: 56px;
+            min-width: 560px;
+            &--head {
+                min-height: 0;
+                font-size: 13px;
+                color: var(--dm-muted);
+                text-align: center;
+            }
+        }
+        &__market {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-weight: 800;
+            font-size: 15px;
+            text-align: left;
+        }
+        &__dot {
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            background: var(--dm-lilac);
+            &.is-on {
+                background: var(--dm-accent);
+            }
+        }
+    }
+    .dm-cell {
+        border: 2px solid var(--dm-line);
+        border-radius: 14px;
+        background: var(--dm-card);
+        color: var(--dm-text);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        font-family: inherit;
+        cursor: pointer;
+        padding: 4px;
+        &__side {
+            font-size: 14px;
+            font-weight: 600;
+        }
+        &__share {
+            font-size: 12px;
+            color: #c9c2e0;
+        }
+        &.is-selected {
+            border-color: var(--dm-accent);
+            background: var(--dm-accent-bg);
+        }
+        &.is-info,
+        &:disabled {
+            opacity: 0.55;
+            cursor: default;
+        }
+    }
+
+    // ---- trading panel (shared by both tabs) ----------------------------------------------------------------------------------
+    .dm-panel,
+    .dm-tradebox {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+    }
+    .dm-panel {
+        position: sticky;
+        top: 8px;
+        border-radius: 24px;
+        background: var(--dm-card);
+        border: 1px solid var(--dm-line);
+        padding: 22px;
+        h2 {
+            margin: 0;
+            font-size: 20px;
+            color: var(--dm-text);
+        }
+        &__handle {
+            display: none;
+        }
+    }
+    .dm-selected {
+        border-radius: 16px;
+        background: var(--dm-accent);
+        color: #2a1400;
+        padding: 14px 16px;
+        &__market {
+            font-size: 14px;
+            font-weight: 600;
+        }
+        &__side {
+            font-size: 28px;
+            font-weight: 800;
+        }
+        &__share {
+            font-size: 13px;
+        }
+    }
+    .dm-link {
+        margin-top: 6px;
+        padding: 0;
+        border: 0;
+        background: none;
+        color: #2a1400;
+        text-decoration: underline;
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+    }
+    .dm-field {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        min-width: 0;
+        label,
+        .dm-label {
+            font-size: 13px;
+            color: var(--dm-muted);
+        }
+        input {
+            width: 100%;
+            box-sizing: border-box;
+            height: 44px;
+            border-radius: 12px;
+            border: 1px solid #6b6290;
+            background: var(--dm-bg);
+            color: var(--dm-text);
+            padding: 0 12px;
+            font: inherit;
+            font-size: 16px;
+            &:disabled {
+                opacity: 0.6;
+            }
+        }
+    }
+    .dm-fullrow {
+        grid-column: 1 / -1;
+    }
+    .dm-two {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+    }
+    .dm-chips {
+        display: grid;
+        gap: 8px;
+        grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+        &--4 {
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+    }
+    .dm-chip {
+        min-height: 44px;
+        border-radius: 12px;
+        border: 2px solid var(--dm-line);
+        background: var(--dm-card);
+        color: var(--dm-text);
+        font: 800 15px 'Exo 2', system-ui, sans-serif;
+        cursor: pointer;
+        padding: 0 8px;
+        &.is-on {
+            border-color: var(--dm-accent);
+            background: var(--dm-accent-bg);
+        }
+        &:disabled {
+            opacity: 0.6;
+            cursor: default;
+        }
+    }
+    .dm-risk {
+        border-radius: 12px;
+        border: 1px dashed var(--dm-accent);
+        padding: 12px 14px;
+        font-size: 15px;
+        strong {
+            color: var(--dm-accent);
+        }
+        &__note {
+            margin-top: 4px;
+            font-size: 12px;
+            color: var(--dm-muted);
+        }
+    }
+    .dm-toggle {
+        min-height: 60px;
+        border: 0;
+        border-radius: 30px;
+        background: var(--dm-accent);
+        color: #1a0d00;
+        font: 800 18px 'Exo 2', system-ui, sans-serif;
+        cursor: pointer;
+        &.is-stop {
+            background: var(--dm-blue);
+        }
+        &:disabled {
+            opacity: 0.6;
+            cursor: default;
+        }
+    }
+    .dm-hint {
+        font-size: 12px;
+        color: var(--dm-muted);
+    }
+    .dm-session {
+        border-top: 1px solid var(--dm-line);
+        padding-top: 14px;
+        font-size: 14px;
+        line-height: 1.8;
+        color: #c9c2e0;
+    }
+    .dm-advanced {
+        border: 1px solid var(--dm-line);
+        border-radius: 16px;
+        background: var(--dm-card);
+        padding: 4px 12px;
+        summary {
+            cursor: pointer;
+            padding: 10px 0;
+            font-weight: 600;
+            color: var(--dm-muted);
+        }
+    }
+
+    // ---- older blocks that still sit on these pages take the new colours --------------------------------------------------------
+    .ai-agent-panel__card,
+    .ai-agent-panel__history,
+    .bulk-trader__panel {
+        background: var(--dm-card);
+        border-color: var(--dm-line);
+    }
+
+    // ---- phones / tablets: the trading panel is a bottom sheet above the tray bar ------------------------------------------------
+    @media (max-width: 1024px) {
+        .dm-panel {
+            position: fixed;
+            inset-inline: 0;
+            bottom: var(--dm-tray-bar);
+            z-index: 6;
+            max-height: 72vh;
+            overflow-y: auto;
+            border-radius: 24px 24px 0 0;
+            padding: 8px 18px 18px;
+            transform: translateY(calc(100% - 6.2rem)); // collapsed: only the handle shows
+            transition: transform 0.25s ease;
+            &--open {
+                transform: translateY(0);
+            }
+            &__handle {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
+                min-height: 52px;
+                border: 0;
+                background: none;
+                color: var(--dm-text);
+                font: 800 16px 'Exo 2', system-ui, sans-serif;
+                cursor: pointer;
+            }
+            &__grip {
+                width: 44px;
+                height: 5px;
+                border-radius: 3px;
+                background: var(--dm-line);
+            }
+            h2 {
+                display: none;
+            }
+        }
+    }
+}

@@ -89,3 +89,26 @@ Files changed in this update: src/pages/bulk-trader/autoPilotEngine.ts (`_basket
 ## Files
 backend/src/basketStats.js (new), runBias.js, marketFeed.js, backend/test/twoBasket.check.mjs, runBias.check.mjs, digitFrequency.check.mjs; src/pages/bulk-trader/autoPilotEngine.ts, AiAgentPanel.tsx, analysis-types.ts, BasketStatsCard.tsx (new), RunBiasCard.tsx and PairFrequencyCard.tsx (deleted), __tests__/basket.spec.ts.
 **Deploy the new backend** (the AI needs `basket_stats`; an old backend sends no baskets and the AI says so).
+
+---
+
+# Update: AI tab and Bulk Trader restyle (UI only)
+
+Trading logic, signal logic, the engines, the sockets and the backend are unchanged. Each tab keeps its own socket (`DerivClientConnection`); nothing was moved to `api_base`.
+
+## What changed
+* **AI tab ("Digit Galaxy")**: a live grid of every 1-second market x 5 contract families (Even/Odd, Over/Under, Matches/Differs, Rise/Fall, Only Ups/Downs) read from the backend snapshots (`gridData.ts`); a trading panel with stake, take profit, stop loss, **one Start/Stop toggle** and the live session. The old settings card is now under **Advanced settings**. The old Start and Stop buttons are gone.
+* **Tap a result**: it loads in the trading panel. When the bot is started the AI looks at that market only (`pinSnapshots`); "show all" clears it. The grid and fields lock while the bot runs. Matches/Differs is shown for information only (the AI does not trade it). The duration is shown read-only (set by the AI per contract).
+* **Bulk Trader**: market chips, digit contract chips (the full contract list is still in the strategy select), number-of-trades chips (3 / 5 / 10 / 20), take profit and stop loss in the trade box, **Total at risk** (stake x trades, x2 when both sides are bought), **one Start/Stop toggle** and the live session. The three start buttons, the "Stop all" button and the history box are removed (the tray shows the trades).
+* **Tray**: unchanged and already mounted on both tabs. On desktop both pages now leave room for it when it is open (`useTrayOpen`), so it does not cover the trading panel. On phones/tablets the trading panel is a bottom sheet above the tray bar.
+* The risk disclaimer and "Powered by Deriv" are kept.
+
+## Requirement 3 (contracts to the tray)
+Already implemented in both tabs and not changed: each tab sends every contract update to `transactions.onBotContractEvent` and `summary_card.onBotContractEvent` (the AI tab also to `run_panel`), and writes the Journal. The engines follow each bought contract with `proposal_open_contract` (one subscription per contract); the UI adds no second subscription. The account-switch guard exists in the AI tab (wrong-account stop) and in the Bulk run manager (login id recorded at start); there is no variable called `loginIdAtStart`.
+
+## Files
+New: gridData.ts, MarketGrid.tsx, AiTradingPanel.tsx, BulkTradeBox.tsx, tradeMath.ts, trayAware.ts, dm-theme.scss, __tests__/dm-ui.spec.tsx.
+Changed: AiAgentPanel.tsx, bulk-trader.tsx, analysis-types.ts (run-bias `model` type), ai-trader/ai-trader.tsx and ai-trader.scss.
+
+## Not verified here
+Visual layout on real phones/desktop and a DEMO session. The mobile bottom-sheet offset (`--dm-tray-bar`, 7rem) is an estimate of the tray bar's height: check it on a phone and adjust that one variable if the sheet overlaps the bar.

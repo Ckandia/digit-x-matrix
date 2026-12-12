@@ -13,7 +13,6 @@ import {
     CONTRACT_FAMILIES,
     TRADE_PAIRS,
     ALL_PAIR_KEYS,
-    BASKET_BASES,
     ALL_BASKET_KEYS,
     RISK_PRESETS,
     TAutoPilotConfig,
@@ -27,7 +26,11 @@ import { useStore } from '@/hooks/useStore';
 import { MessageTypes } from '@/external/bot-skeleton';
 import { getDurationTicks, mergeTradeRow } from './tradeHistory';
 import type { TRecoveryMode } from './autoPilotEngine';
-import { SimpleMarketCard } from './SimpleMarketCard';
+import { BasketStatsCard } from './BasketStatsCard';
+import { AiTradingPanel } from './AiTradingPanel';
+import { MarketGrid, type TGridSel } from './MarketGrid';
+import { gridCell, longMarket, pinSnapshots, scannedMarkets, shareText } from './gridData';
+import { useTrayOpen } from './trayAware';
 import { LearningEngine, makeProfileId, TLearningMode } from './learningEngine';
 import { keepScreenAwake } from './wakeLock';
 import { loadLiveRules } from './contractRules';
@@ -51,6 +54,9 @@ const AiAgentPanel = ({
     onNeedsRiskAccept: () => void;
 }) => {
     const { snapshots } = useDigitSignals();
+    const tray_open = useTrayOpen();
+    const [selected, setSelected] = useState<TGridSel | null>(null); // the grid result shown in the trading panel; its market is what the AI is pinned to when it starts
+    const pinRef = useRef<string | null>(null);
     const { run_panel, transactions, summary_card, journal } = useStore();
     const { isAuthorized, authData, activeLoginid } = useApiBase();
     const snapshotsRef = useRef(snapshots);
@@ -366,11 +372,12 @@ const AiAgentPanel = ({
                     kind === 'error' ? MessageTypes.ERROR : kind === 'success' ? MessageTypes.SUCCESS : MessageTypes.NOTIFY
                 );
             };
+            pinRef.current = selected?.symbol ?? null; // pinned for this run: the AI looks at this market only (null = all 1s markets)
             const engine = new AutoPilotEngine(
                 connection,
                 trade_currency,
                 config,
-                getSignalSnapshots,
+                () => pinSnapshots(getSignalSnapshots(), pinRef.current),
                 handleEngineEvent,
                 learnerRef.current,
                 {
@@ -437,8 +444,47 @@ const AiAgentPanel = ({
         return { marker_pct, loss_pct };
     }, [config, totalProfit]);
 
+    const sel_cell = selected ? gridCell(snapshots[selected.symbol], selected.family) : null;
+    const toggle = () => (is_running ? handleStop() : handleStart());
+    const panel_hint = stopReason && status === 'stopped' ? localize('Last run stopped: {{reason}}', { reason: stopReason }) : null;
+
     return (
-        <section className='ai-agent-panel'>
+        <section className={`ai-agent-panel dm-page${tray_open ? ' dm-tray-open' : ''}`}>
+            <div className='dm-split'>
+                <div className='dm-main'>
+                    <div className='dm-hero'>
+                        <div className={`dm-ring${scannedMarkets(snapshots) ? ' is-live' : ''}`} />
+                        <div>
+                            <h1>{localize('Digit Galaxy')}</h1>
+                            <div className='dm-hero__sub'>{localize('Scanning {{n}} markets (1s) × 5 contract families at once · live data', { n: scannedMarkets(snapshots) })}</div>
+                        </div>
+                    </div>
+                    <MarketGrid snapshots={snapshots} selected={selected} onSelect={setSelected} disabled={is_running || status === 'connecting'} />
+                    <div className='dm-disclaimer'>{localize('Percentages are past ticks, not win chances. Payouts differ by contract. Trading involves risk. Powered by Deriv.')}</div>
+                </div>
+                <AiTradingPanel
+                    market={selected ? longMarket(selected.symbol) : null}
+                    side={sel_cell && sel_cell.share !== null ? sel_cell.side : undefined}
+                    share={sel_cell && sel_cell.share !== null ? shareText(sel_cell.share) : undefined}
+                    pinned={Boolean(selected)}
+                    onClearPin={() => setSelected(null)}
+                    stake={config?.stake}
+                    takeProfit={config?.take_profit}
+                    stopLoss={config?.stop_loss}
+                    onStake={v => updateField('stake', v)}
+                    onTakeProfit={v => updateField('take_profit', v)}
+                    onStopLoss={v => updateField('stop_loss', v)}
+                    fieldsDisabled={!config || is_running || status === 'connecting'}
+                    running={is_running}
+                    starting={status === 'connecting'}
+                    canToggle={Boolean(config) && status !== 'connecting'}
+                    onToggle={toggle}
+                    trades={history.length}
+                    profit={totalProfit}
+                    currency={currency}
+                    hint={panel_hint}
+                />
+            </div>
             <header className='ai-agent-panel__header'>
                 <h3>{localize('AI auto-trader')}</h3>
                 <p>
@@ -449,6 +495,8 @@ const AiAgentPanel = ({
             {error && <div className='ai-agent-panel__error'>{error}</div>}
 
             {!is_running ? (
+                <details className='dm-advanced'>
+                    <summary>{localize('Advanced settings')}</summary>
                 <div className='ai-agent-panel__card'>
                     <div className='ai-agent-panel__card-top'>
                         <span className='ai-agent-panel__card-title'>{localize('AI auto-trader')}</span>
@@ -643,50 +691,9 @@ const AiAgentPanel = ({
                                 disabled={!config || status === 'connecting'}
                                 onChange={e => config && setConfig({ ...config, basket_mode: e.target.checked, basket_keys: config.basket_keys ?? ALL_BASKET_KEYS })}
                             />{' '}
-                            <strong>{localize('Basket: buy two contracts at the same time')}</strong>{' '}
-                            <InfoNote text={localize('ONE confirmed contract is enough: when Even, Odd, Over 4 or Under 5 has 2 ticks in a row and at least 2 of the 4 key digits (1st, 2nd, 3rd most and least frequent) back it, the AI buys the basket that contract belongs to (it adds the favoured contract of the other digit class). A full digit pair also fires. Each signal buys 3 contracts in the same tick, with no wait: the two digit contracts plus ONE directional contract chosen from the live chart: Only Ups / Only Downs when a confirmed trend is backed by the last 3 moves and 4 of the last 5 non-flat moves (stakes 40/40/20), Rise / Fall when a confirmed trend is backed by 3 of the last 5 moves (stakes 35/35/30). With no confirmed trend, or a trend that conflicts with the recent moves, there is NO DIRECTION and no basket is bought. All the contracts are priced first and bought together, or none. The stake is the TOTAL of the three. All three lose: total x1.5 next time. Some win but the net is a loss: same total. Net profit: back to the base total. Overrides Pairs only and the contract families while on.')} />
+                            <strong>{localize('2-contract basket: buy exactly two contracts at the same time')}</strong>{' '}
+                            <InfoNote text={localize('No entry filters: a basket is bought as soon as both quotes are valid. The backend tracks only: Over/Under = the most and least appearing digit, Even/Odd = the high % and low %, Only Ups / Only Downs = the volatility. The digit basket (Even or Odd by the high % side, Over 4 or Under 5 by the most/least appearing digit) is always available; Only Ups + Only Downs (BOTH sides bought) is available while the volatility is high and is PRIORITISED. Both contracts are bought in the same tick, stake split 50/50. Martingale: after ANY basket that ends in a net loss the total stake is multiplied (x1.5 by default, up to the step limit and never beyond what the stop loss allows); a net profit goes back to the base stake. The AI switches market only when its current run is in overall profit.')} />
                         </label>
-                        {config?.basket_mode === true && (
-                            <label style={{ display: 'block' }}>
-                                <input
-                                    type='checkbox'
-                                    checked={config.frequency_entry === true}
-                                    disabled={status === 'connecting'}
-                                    onChange={e => setConfig({ ...config, frequency_entry: e.target.checked })}
-                                />{' '}
-                                {localize('Simple entry')}{' '}
-                                <InfoNote text={localize('The AI scans every market and buys ONE basket of exactly two contracts at once, half of the stake each. Digits: the Even or Odd with the higher %, and the Over 4 or Under 5 that the most and the least appearing digits point to (they do not have to agree, so Even + Over 4 is possible). Only Ups + Only Downs: when the volatility is high, both sides are bought together. No run, trend or replay is waited for. Untick it to go back to the older 3-contract entry.')} />
-                            </label>
-                        )}
-                        {config?.basket_mode === true &&
-                            BASKET_BASES.map(base => (
-                                <label key={base.key} style={{ display: 'block', marginLeft: 18 }}>
-                                    <input
-                                        type='checkbox'
-                                        checked={(config.basket_keys ?? ALL_BASKET_KEYS).includes(base.key)}
-                                        disabled={status === 'connecting'}
-                                        onChange={e => {
-                                            const current = config.basket_keys ?? ALL_BASKET_KEYS;
-                                            const next = e.target.checked ? [...current, base.key] : current.filter(k => k !== base.key);
-                                            if (next.length === 0) return; // at least one base must stay ticked
-                                            setConfig({ ...config, basket_keys: Array.from(new Set(next)) });
-                                        }}
-                                    />{' '}
-                                    {localize(base.label)} ({localize('blind spot')} {base.blind})
-                                </label>
-                            ))}
-                        {config?.basket_mode === true && (
-                            <label style={{ display: 'block', marginLeft: 18 }}>
-                                <input
-                                    type='checkbox'
-                                    checked={config.basket_cover === true}
-                                    disabled={status === 'connecting'}
-                                    onChange={e => setConfig({ ...config, basket_cover: e.target.checked })}
-                                />{' '}
-                                <strong>{localize('Add a cover contract: Differs')}</strong>{' '}
-                                <InfoNote text={localize('A 4th contract in the basket: Differs from the least frequent digit (stakes 35/35/15/15 with Only Ups / Downs, 30/30/25/15 with Rise / Fall). It wins about 9 times in 10 but pays only a few percent, so it softens a losing basket instead of turning it into a win. Because it usually returns something, a losing basket then counts as a partial loss and the total stake stays the same instead of growing x1.5. It does not change the odds: every contract still has a negative expected value.')} />
-                            </label>
-                        )}
                     </div>
                     <div className='ai-agent-panel__hint'>
                         <label style={{ display: 'block' }}>
@@ -866,20 +873,8 @@ const AiAgentPanel = ({
                             })}
                         </span>
                     )}
-                    <button
-                        type='button'
-                        className='ai-agent-panel__start'
-                        disabled={!config || status === 'connecting'}
-                        onClick={handleStart}
-                    >
-                        {status === 'connecting' ? localize('Starting…') : localize('Start AI auto-trader')}
-                    </button>
-                    {stopReason && status === 'stopped' && (
-                        <span className='ai-agent-panel__hint'>
-                            {localize('Last run stopped: {{reason}}', { reason: stopReason })}
-                        </span>
-                    )}
                 </div>
+                </details>
             ) : (
                 <div className='ai-agent-panel__card'>
                     <div className='ai-agent-panel__card-top'>
@@ -993,13 +988,11 @@ const AiAgentPanel = ({
                         </>
                     )}
 
-                    <button type='button' className='ai-agent-panel__stop' onClick={handleStop}>
-                        {localize('Stop now')}
-                    </button>
                 </div>
             )}
 
-            <SimpleMarketCard snapshots={snapshots} />
+            <BasketStatsCard snapshots={snapshots} />
+
 
             {(history.length > 0 || activity.length > 0) && (
                 <div className='ai-agent-panel__history'>

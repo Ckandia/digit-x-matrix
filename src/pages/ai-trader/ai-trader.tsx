@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { localize } from '@deriv-com/translations';
 import AiAgentPanel from '../bulk-trader/AiAgentPanel';
+import '../bulk-trader/dm-theme.scss';
 import './ai-trader.scss';
 
 // The AI auto-trader's own tab. All the trading logic lives in
