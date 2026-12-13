@@ -280,7 +280,6 @@ export class StrategyEngine {
         let skipped = 0;
         for (let sent = 0; sent < count && !this._stopRequested; sent += CHUNK) {
             if (sent > 0 && ticks_seen >= cap) {
-                // Keep going: dropping the remaining buys is why large bulk runs stopped short.
                 tradeBus.log('info', `${this.label}: ${ticks_seen} ticks passed during the burst; sending the remaining ${count - sent} buys anyway`);
             }
             const n = Math.min(CHUNK, count - sent);

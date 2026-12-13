@@ -17,7 +17,8 @@
 // validated edge, and every contract still pays less than 2x. The numbers are here so the AI has a consistent, fast signal.
 
 import { detectTrend, TREND_WINDOW } from './trend.js';
-import { digitFrequency, preferredBase, DIGIT_GATE_ON } from './digitFrequency.js';
+import { digitFrequency, preferredBase, rankedCombination, DIGIT_GATE_ON } from './digitFrequency.js';
+import { basketStats, ONLY_VOL_RATIO } from './basketStats.js';
 
 export const MIN_RUN = 2; // the shortest run any contract is analysed on
 export const RUN_WINDOW = 300; // ticks the bias is measured on (the freshest, so it follows the market)
@@ -344,14 +345,16 @@ const trailingRun = arr => {
     return k;
 };
 
-export function computeRunBias(prices, decimals = 2, total_ticks = prices.length) {
+export function computeRunBias(prices, decimals = 2, total_ticks = prices.length, precision = null) {
     const tail = prices.slice(-RUN_WINDOW);
     const n = tail.length;
     if (n < MIN_RUN_SAMPLE) return { n, min_run: MIN_RUN, rows: [], pairs: [] };
-    // This market's own precision, read from its prices (the reported pip size is only a fallback, see inferDecimals).
+    // PRECISION. With a precision record (the live feed: marketFeed.getPrecision) the digits use THAT one authoritative precision and nothing else; if
+    // the record says it is not ok (unverified or inconsistent) the digit signals are blocked below. Without a record (direct calls, tests) the old rule
+    // is kept: the number of decimals the prices themselves print (see inferDecimals).
     const seen_dp = inferDecimals(tail);
     const reported_dp = decimals;
-    decimals = seen_dp > 0 && seen_dp <= 8 ? seen_dp : Number.isInteger(decimals) ? decimals : 2;
+    decimals = precision && Number.isInteger(precision.dp) ? precision.dp : seen_dp > 0 && seen_dp <= 8 ? seen_dp : Number.isInteger(decimals) ? decimals : 2;
     const flags = favourFlags(tail, decimals);
     const first_tick_of_window = total_ticks - n; // index (since the symbol started ticking) of tail[0]
     const rows = RUN_CONTRACTS.map(c => {
@@ -421,7 +424,107 @@ export function computeRunBias(prices, decimals = 2, total_ticks = prices.length
     const digits = digitFrequency(tail.map(price => lastDigit(price, decimals)));
     const trend = detectTrend(tail.slice(-TREND_WINDOW));
     const direction_info = classifyDirection(trend, tail);
-    return { n, min_run: MIN_RUN, decimals, reported_decimals: reported_dp, trend, direction_info, direction: direction_info.direction, rise_run: trailingRun(flags.rise), fall_run: trailingRun(flags.fall), digits, rows, pairs };
+    return { n, min_run: MIN_RUN, decimals, reported_decimals: reported_dp, precision: precision ?? undefined, total: total_ticks, model: marketModel(tail), basket_stats: basketStats(digits, tail), trend, direction_info, direction: direction_info.direction, rise_run: trailingRun(flags.rise), fall_run: trailingRun(flags.fall), digits, rows, pairs };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// TWO-CONTRACT BASKETS. A basket is EXACTLY TWO contracts, bought together on one market, equal stakes. Three kinds are considered, never mixed:
+//   digit      Even + Under 5 / Odd + Over 4 / Even + Over 4 / Odd + Under 5, chosen by the RANKED digits (rankedCombination)
+//   only       Only Ups + Only Downs   (2 ticks: one of them pays when the next two ticks move the same way, both lose otherwise)
+//   rise_fall  Rise + Fall             (1 tick: one of them pays unless the price is flat, and both stakes are paid for)
+// The backend only says which baskets are LIVE (a fresh 2-tick run on one of their contracts) and describes the market (`basket_model`: the digit
+// shares, the 2-tick and 1-tick direction odds of the last 300 ticks). It never claims a basket is profitable: the AI prices both legs with Deriv's
+// real proposals and scores each live basket from the actual payouts (autoPilotEngine: evaluateBasket / chooseBasket), then buys ONE or waits.
+// ---------------------------------------------------------------------------------------------------------------------------------
+export const BASKET_STAKE_SHARES = [0.5, 0.5];
+export const MIN_BASKET_SAMPLE = MIN_RUN_SAMPLE; // ticks needed before a basket is considered (the stats are measured on them)
+export const DIRECTIONAL_BASKETS = [{ kind: 'only', pair_key: 'only_updown', label: 'Only Ups + Only Downs', types: ['RUNHIGH', 'RUNLOW'], keys: ['only_up', 'only_down'] }];
+
+/**
+ * The market's recent direction odds, measured on the same window as the digits. `p_uu` / `p_dd`: the share of overlapping windows (entry tick + the next
+ * two) where BOTH of the next two moves were up / down (what Only Ups / Only Downs need). `p_up` / `p_down` / `p_flat`: the share of single moves that rose,
+ * fell or did not move (what Rise / Fall need; a flat tick loses both).
+ */
+export function marketModel(prices) {
+    let steps = 0;
+    let up = 0;
+    let down = 0;
+    let flat = 0;
+    let windows = 0;
+    let uu = 0;
+    let dd = 0;
+    for (let i = 1; i < prices.length; i++) {
+        const d = prices[i] - prices[i - 1];
+        steps += 1;
+        if (d > 0) up += 1;
+        else if (d < 0) down += 1;
+        else flat += 1;
+        if (i >= 2) {
+            const a = prices[i - 1] - prices[i - 2];
+            windows += 1;
+            if (a > 0 && d > 0) uu += 1;
+            else if (a < 0 && d < 0) dd += 1;
+        }
+    }
+    const f = (n, t) => (t ? Math.round((n / t) * 10000) / 10000 : 0);
+    return { steps, windows, p_up: f(up, steps), p_down: f(down, steps), p_flat: f(flat, steps), p_uu: f(uu, windows), p_dd: f(dd, windows), p_none: windows ? f(windows - uu - dd, windows) : 0 };
+}
+
+/** Is this signal one that depends on a market's last digits (a digit contract, or a pair with a digit leg)? */
+export const isDigitSignal = sig => String(sig.contract_type ?? '').startsWith('DIGIT') || (sig.pair_types ?? []).some(t => String(t).startsWith('DIGIT'));
+
+/**
+ * The basket candidates of one market (0 to 2, at most one per kind), built ONLY from what the backend tracks (basketStats): no run trigger, no ranking
+ * threshold, no freshness filter. A candidate is available on every tick:
+ *   digit  Even/Odd by the HIGH % side + Over 4/Under 5 by the most / least appearing digit  (always available)
+ *   only   Only Ups + Only Downs, BOTH sides always bought                                       (available while the volatility is high)
+ * The AI prices the legs with real proposals and buys one basket, Only Ups + Only Downs first.
+ */
+export function computeBasketCandidates(scan, symbol) {
+    const st = scan?.basket_stats;
+    if (!scan || !st || scan.n < MIN_BASKET_SAMPLE) return [];
+    const out = [];
+    const build = (o, base_reason, model, fields) => {
+        const audit = buildAudit(scan, symbol, { path: 'two-contract basket', trigger: o.types[0], pp: { key: o.pair_key }, info: scan.direction_info ?? classifyDirection(scan.trend, []), setup: null, base_reason });
+        return {
+            family: 'run_bias',
+            strategy: 'run_bias',
+            contract_type: o.types[0], // the first leg; pair_types lists both
+            pair_types: o.types,
+            pair_key: o.pair_key,
+            basket_kind: o.kind,
+            basket_legs: o.types, // EXACTLY two contracts
+            basket_entry: true,
+            basket_model: model,
+            basket_stats: st,
+            trend: scan.trend,
+            duration_ticks: 1,
+            prediction: o.types[0] === 'DIGITOVER' ? 4 : undefined,
+            label: o.label,
+            entry: true,
+            confluence: false,
+            run_id: `${scan.total}:basket:${o.pair_key}`, // one per tick: every new tick is a new look
+            audit: { ...audit, kind: o.kind, legs: o.types, model, precision: scan.precision ? { dp: scan.precision.dp, source: scan.precision.source, ok: scan.precision.ok } : undefined },
+            ...fields,
+            basis: `Two-contract basket ${o.label} on ${symbol}: ${base_reason}`,
+        };
+    };
+    // 1. THE DIGIT BASKET (always available)
+    const pp = PAIR_PATTERNS.find(x => x.key === st.base);
+    if (pp && scan.digits) {
+        const ou = st.over_under;
+        const eo = st.even_odd;
+        const reason = `Even/Odd: ${eo.high.side} is the high % (${eo.high.pct}% vs ${eo.low.pct}%); Over/Under: most appearing digit ${ou.most.digit} (${ou.most.pct}%), least appearing ${ou.least.digit} (${ou.least.pct}%) -> ${ou.side}.`;
+        out.push(build({ kind: 'digit', pair_key: pp.key, label: pp.label, types: pp.types }, reason, { kind: 'digit', legs: pp.keys, p_digit: scan.digits.pct.map(x => Math.round(x * 100) / 10000) }, { confidence: 70 }));
+    }
+    // 2. ONLY UPS + ONLY DOWNS (both sides), available while the volatility is high
+    const m = scan.model;
+    const vol = st.volatility;
+    if (m && vol.high) {
+        const d = DIRECTIONAL_BASKETS[0];
+        out.push(build(d, `volatility ${vol.recent_pct.toFixed(4)}% recent vs ${vol.long_pct.toFixed(4)}% (x${vol.ratio}, at least x${ONLY_VOL_RATIO}): both sides are bought.`, { kind: 'only', p_uu: m.p_uu, p_dd: m.p_dd, windows: m.windows }, { confidence: Math.round(clamp(60 + 40 * (vol.ratio - 1), 60, 100)) }));
+    }
+    return out;
 }
 
 /**
@@ -632,7 +735,14 @@ export function computeRunSignals(scan, symbol) {
             if (best.basket_entry || !entries.some(e => e.pair_key)) entries.push(best);
         }
     }
+    // TWO-CONTRACT BASKETS: the candidates the AI prices and chooses between (see computeBasketCandidates).
+    for (const candidate of computeBasketCandidates(scan, symbol)) entries.push(candidate);
     entries.sort((a, b) => b.confidence - a.confidence);
     extras.sort((a, b) => b.confidence - a.confidence);
-    return [...entries, ...extras.slice(0, MAX_EXTRA_SIGNALS)];
+    const all = [...entries, ...extras.slice(0, MAX_EXTRA_SIGNALS)];
+    // PRECISION BLOCK: when this market's decimals are unverified or inconsistent, no digit-based entry is allowed (never guessed).
+    if (scan.precision && scan.precision.ok === false) {
+        return all.map(sig => (isDigitSignal(sig) ? { ...sig, entry: false, basket_entry: sig.basket_entry === undefined ? undefined : false, precision_blocked: scan.precision.reason } : sig));
+    }
+    return all;
 }
