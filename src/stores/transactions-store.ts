@@ -135,12 +135,12 @@ export default class TransactionsStore {
         }
 
         const same_contract_index = this.elements[current_account]?.findIndex(c => {
-            if (typeof c.data === 'string') return false;
-            return (
-                c.type === transaction_elements.CONTRACT &&
-                c.data?.transaction_ids &&
-                c.data.transaction_ids.buy === data.transaction_ids?.buy
-            );
+            if (typeof c.data === 'string' || c.type !== transaction_elements.CONTRACT) return false;
+            const existing = c.data as TContractInfo;
+            const same_buy =
+                Boolean(existing.transaction_ids?.buy) && existing.transaction_ids.buy === data.transaction_ids?.buy;
+            const same_id = Boolean(existing.contract_id) && existing.contract_id === data.contract_id;
+            return same_buy || same_id;
         });
 
         if (same_contract_index === -1) {

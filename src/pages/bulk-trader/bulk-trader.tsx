@@ -18,13 +18,13 @@ import { TRunStatus, TStrategyConfig } from './types';
 import { useDigitSignals } from './useDigitSignals';
 import { getActiveToken } from './tokenStorage';
 import { useStore } from '@/hooks/useStore';
-import { MessageTypes } from '@/external/bot-skeleton';
 import { BulkTradeBox } from './BulkTradeBox';
 import { longMarket, shortMarket } from './gridData';
 import { totalAtRisk } from './tradeMath';
 import { useTrayOpen } from './trayAware';
 import { keepScreenAwake } from './wakeLock';
 import { tradeBus } from './tradeBus';
+import { registerBulkTrayStores, startBulkTrayBridge } from './bulkTrayBridge';
 import './dm-theme.scss';
 import './bulk-trader.scss';
 
@@ -47,7 +47,6 @@ const MORE_CHIPS: [string, string][] = [
 ];
 
 const STORAGE_KEY = 'bulk_trader_run_id';
-let bulk_mirror_off: (() => void) | null = null;
 const POLL_INTERVAL_MS = 3000;
 
 const makeId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -188,30 +187,13 @@ const BulkTrader = () => {
     const tray_open = useTrayOpen();
     const [feed, setFeed] = useState(tradeBus.snapshot());
     useEffect(() => {
+        // Mirror every bulk trade into the run-panel tray (Summary / Transactions / Journal).
+        // The bridge is a module-level singleton: it survives tab switches (a run keeps trading
+        // while another tab is open) and is re-registered here whenever this tab mounts.
+        registerBulkTrayStores({ transactions, summary_card, run_panel, journal });
+        startBulkTrayBridge();
         const off_feed = tradeBus.subscribe(() => setFeed(tradeBus.snapshot()));
-        // Also mirror every bulk trade into the left run panel (Summary / Transactions). This mirror is kept
-        // when the tab is left (replaced, never duplicated, on the next visit), because a run keeps trading
-        // while another tab is open and its trades must still be recorded.
-        bulk_mirror_off?.();
-        const off_contract = tradeBus.onContract(contract => {
-            const c = { ...contract, id: contract.id ?? contract.contract_id };
-            transactions.onBotContractEvent(c as never);
-            summary_card.onBotContractEvent(c as never);
-            run_panel.onBotContractEvent(c as never);
-        });
-        const off_log = tradeBus.onLog((kind, text) =>
-            journal.pushMessage(
-                text,
-                kind === 'error' ? MessageTypes.ERROR : kind === 'success' ? MessageTypes.SUCCESS : MessageTypes.NOTIFY
-            )
-        );
-        bulk_mirror_off = () => {
-            off_contract();
-            off_log();
-        };
-        return () => {
-            off_feed();
-        };
+        return () => off_feed();
     }, [transactions, summary_card, journal, run_panel]);
     const [runId, setRunId] = useState<string | null>(() => sessionStorage.getItem(STORAGE_KEY));
     const [hasAcceptedRisk, setHasAcceptedRisk] = useState(false);
