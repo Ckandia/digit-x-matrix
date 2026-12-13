@@ -220,7 +220,7 @@ export class StrategyEngine {
      * many ticks, and for tick contracts the results carry at most that many different last digits.
      */
     private async _runBurst() {
-        const CHUNK = 10;
+        const CHUNK = 25;
         const cap = Math.max(1, Math.min(5, Math.floor(this.config.max_entry_ticks ?? 3)));
         const stake = this.config.stake;
         const spec = specOf(this.current_contract_type);
@@ -280,9 +280,8 @@ export class StrategyEngine {
         let skipped = 0;
         for (let sent = 0; sent < count && !this._stopRequested; sent += CHUNK) {
             if (sent > 0 && ticks_seen >= cap) {
-                skipped = count - sent;
-                tradeBus.log('error', `${this.label}: slippage cap reached (${cap} ticks); ${skipped} buys were not sent`);
-                break;
+                // Keep going: dropping the remaining buys is why large bulk runs stopped short.
+                tradeBus.log('info', `${this.label}: ${ticks_seen} ticks passed during the burst; sending the remaining ${count - sent} buys anyway`);
             }
             const n = Math.min(CHUNK, count - sent);
             let r = await sendChunk(n);

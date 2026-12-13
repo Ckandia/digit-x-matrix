@@ -32,8 +32,8 @@ const validateStrategyConfig = (config: TStrategyConfig) => {
     if (config.stake < 0.35) {
         throw new Error(`Strategy "${config.label}" stake must be at least 0.35`);
     }
-    if (config.burst_count !== undefined && (config.burst_count < 1 || config.burst_count > 50)) {
-        throw new Error(`Strategy "${config.label}" burst size must be between 1 and 50`);
+    if (config.burst_count !== undefined && (config.burst_count < 1 || config.burst_count > 100)) {
+        throw new Error(`Strategy "${config.label}" burst size must be between 1 and 100`);
     }
     if (!SPECS[config.contract_type]) {
         throw new Error(`Strategy "${config.label}" has an unknown contract type "${config.contract_type}"`);
