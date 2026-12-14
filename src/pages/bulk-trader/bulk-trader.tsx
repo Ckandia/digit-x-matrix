@@ -18,13 +18,13 @@ import { TRunStatus, TStrategyConfig } from './types';
 import { useDigitSignals } from './useDigitSignals';
 import { getActiveToken } from './tokenStorage';
 import { useStore } from '@/hooks/useStore';
+import { MessageTypes } from '@/external/bot-skeleton';
 import { BulkTradeBox } from './BulkTradeBox';
 import { longMarket, shortMarket } from './gridData';
 import { totalAtRisk } from './tradeMath';
 import { useTrayOpen } from './trayAware';
 import { keepScreenAwake } from './wakeLock';
 import { tradeBus } from './tradeBus';
-import { registerBulkTrayStores, startBulkTrayBridge } from './bulkTrayBridge';
 import './dm-theme.scss';
 import './bulk-trader.scss';
 
@@ -47,6 +47,7 @@ const MORE_CHIPS: [string, string][] = [
 ];
 
 const STORAGE_KEY = 'bulk_trader_run_id';
+let bulk_mirror_off: (() => void) | null = null;
 const POLL_INTERVAL_MS = 3000;
 
 const makeId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -181,19 +182,53 @@ const BulkTrader = () => {
     const [multValue, setMultValue] = useState<number | undefined>(undefined);
     const [fastExecution, setFastExecution] = useState(DEFAULT_STRATEGY.fast_execution);
     const [showAdvanced, setShowAdvanced] = useState(false);
+    // True when the user pressed a market/contract button themselves; otherwise Start lets the AI pick from the backend signals.
+    const [manualPick, setManualPick] = useState(false);
 
     const [runStatus, setRunStatus] = useState<TRunStatus | null>(null);
     const { run_panel, transactions, summary_card, journal, client } = useStore();
     const tray_open = useTrayOpen();
     const [feed, setFeed] = useState(tradeBus.snapshot());
     useEffect(() => {
-        // Mirror every bulk trade into the run-panel tray (Summary / Transactions / Journal).
-        // The bridge is a module-level singleton: it survives tab switches (a run keeps trading
-        // while another tab is open) and is re-registered here whenever this tab mounts.
-        registerBulkTrayStores({ transactions, summary_card, run_panel, journal });
-        startBulkTrayBridge();
         const off_feed = tradeBus.subscribe(() => setFeed(tradeBus.snapshot()));
-        return () => off_feed();
+        // Also mirror every bulk trade into the left run panel (Summary / Transactions). This mirror is kept
+        // when the tab is left (replaced, never duplicated, on the next visit), because a run keeps trading
+        // while another tab is open and its trades must still be recorded.
+        bulk_mirror_off?.();
+        const off_contract = tradeBus.onContract(contract => {
+            // Same shape the Deriv bot gives the right-hand tray: id, transaction ids, display name, entry/exit spots.
+            const raw = contract as Record<string, any>;
+            const c = {
+                ...raw,
+                id: raw.id ?? raw.contract_id,
+                transaction_ids: raw.transaction_ids ?? { buy: raw.transaction_id ?? raw.contract_id },
+                display_name: raw.display_name ?? raw.underlying_symbol ?? raw.underlying,
+                underlying: raw.underlying ?? raw.underlying_symbol,
+                entry_tick: raw.entry_tick ?? raw.entry_spot,
+                exit_tick: raw.exit_tick ?? raw.exit_spot,
+            };
+            // One failing store must never stop the others from showing the trade.
+            [transactions, summary_card, run_panel].forEach(store => {
+                try {
+                    store.onBotContractEvent(c as never);
+                } catch (e) {
+                    console.error('Bulk trade could not be added to the tray', e);
+                }
+            });
+        });
+        const off_log = tradeBus.onLog((kind, text) =>
+            journal.pushMessage(
+                text,
+                kind === 'error' ? MessageTypes.ERROR : kind === 'success' ? MessageTypes.SUCCESS : MessageTypes.NOTIFY
+            )
+        );
+        bulk_mirror_off = () => {
+            off_contract();
+            off_log();
+        };
+        return () => {
+            off_feed();
+        };
     }, [transactions, summary_card, journal, run_panel]);
     const [runId, setRunId] = useState<string | null>(() => sessionStorage.getItem(STORAGE_KEY));
     const [hasAcceptedRisk, setHasAcceptedRisk] = useState(false);
@@ -393,7 +428,7 @@ const BulkTrader = () => {
         // AI picks market + contract from the backend signals; the user only sets stake, TP, SL.
         let auto: { symbol: string; prediction?: number } | undefined;
         let pick_type = override_contract_type;
-        if (!pick_type) {
+        if (!pick_type && !manualPick) {
             const valid = new Set(CONTRACT_TYPE_OPTIONS.map(c => c.value as string));
             let best: { sym: string; sig: TDigitSignal } | undefined;
             Object.entries(snapshots).forEach(([sym, snap]) => {
@@ -415,6 +450,7 @@ const BulkTrader = () => {
             if (auto.prediction !== undefined) setPrediction(auto.prediction);
         }
         const strategies = buildStrategyConfigs(pick_type, auto);
+        setManualPick(false);
         if (strategies.length > BULK_TRADER_MAX_STRATEGIES) {
             setError(localize('Too many strategies for one run.'));
             return;
@@ -423,6 +459,7 @@ const BulkTrader = () => {
         try {
             run_panel.run_id = `bulk-${Date.now()}`;
             run_panel.toggleDrawer(true);
+            run_panel.setActiveTabIndex(1); // show Transactions in the right tray
             const response = await startBulkRun(token, strategies);
             sessionStorage.setItem(STORAGE_KEY, response.run_id);
             setRunId(response.run_id);
@@ -461,6 +498,7 @@ const BulkTrader = () => {
         // contract type strings, so a signal reaching here via topSignal is
         // always a digit-family one even though TDigitSignal's type is now
         // shared with the AI auto-pilot's other contract families.
+        setManualPick(true);
         setContractType(signal.contract_type as TStrategyConfig['contract_type']);
         if (typeof signal.prediction === 'number') setPrediction(signal.prediction);
     };
@@ -525,7 +563,7 @@ const BulkTrader = () => {
                                 <span>{localize('MARKET')}</span>
                                 <div className='dm-chips'>
                                     {SYMBOL_OPTIONS.map(o => (
-                                        <button key={o.value} type='button' className={`dm-chip${symbol === o.value ? ' is-on' : ''}`} aria-pressed={symbol === o.value} disabled={is_running} onClick={() => setSymbol(o.value)}>
+                                        <button key={o.value} type='button' className={`dm-chip${symbol === o.value ? ' is-on' : ''}`} aria-pressed={symbol === o.value} disabled={is_running} onClick={() => { setManualPick(true); setSymbol(o.value); }}>
                                             {shortMarket(o.value)}
                                         </button>
                                     ))}
@@ -536,14 +574,14 @@ const BulkTrader = () => {
                                 <span>{localize('CONTRACT')}</span>
                                 <div className='dm-chips'>
                                     {DIGIT_CHIPS.map(([value, label]) => (
-                                        <button key={value} type='button' className={`dm-chip${contractType === value ? ' is-on' : ''}${signalled_types.has(value as string) ? ' is-signal' : ''}`} aria-pressed={contractType === value} disabled={is_running} onClick={() => setContractType(value as typeof contractType)}>
+                                        <button key={value} type='button' className={`dm-chip${contractType === value ? ' is-on' : ''}${signalled_types.has(value as string) ? ' is-signal' : ''}`} aria-pressed={contractType === value} disabled={is_running} onClick={() => { setManualPick(true); setContractType(value as typeof contractType); }}>
                                             {localize(label)}
                                         </button>
                                     ))}
                                 </div>
                                 <div className='dm-chips'>
                                     {MORE_CHIPS.map(([value, label]) => (
-                                        <button key={value} type='button' className={`dm-chip${contractType === value ? ' is-on' : ''}${signalled_types.has(value) ? ' is-signal' : ''}`} aria-pressed={contractType === value} disabled={is_running} onClick={() => setContractType(value as typeof contractType)}>
+                                        <button key={value} type='button' className={`dm-chip${contractType === value ? ' is-on' : ''}${signalled_types.has(value) ? ' is-signal' : ''}`} aria-pressed={contractType === value} disabled={is_running} onClick={() => { setManualPick(true); setContractType(value as typeof contractType); }}>
                                             {localize(label)}
                                         </button>
                                     ))}
