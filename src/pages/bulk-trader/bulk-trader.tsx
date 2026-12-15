@@ -187,13 +187,7 @@ const BulkTrader = () => {
 
     const [runStatus, setRunStatus] = useState<TRunStatus | null>(null);
     const { run_panel, transactions, summary_card, journal, client } = useStore();
-    const tray_open = useTrayOpen();
-    const [feed, setFeed] = useState(tradeBus.snapshot());
-    useEffect(() => {
-        const off_feed = tradeBus.subscribe(() => setFeed(tradeBus.snapshot()));
-        // Also mirror every bulk trade into the left run panel (Summary / Transactions). This mirror is kept
-        // when the tab is left (replaced, never duplicated, on the next visit), because a run keeps trading
-        // while another tab is open and its trades must still be recorded.
+    const registerBulkMirror = () => {
         bulk_mirror_off?.();
         const off_contract = tradeBus.onContract(contract => {
             // Same shape the Deriv bot gives the right-hand tray: id, transaction ids, display name, entry/exit spots.
@@ -226,6 +220,15 @@ const BulkTrader = () => {
             off_contract();
             off_log();
         };
+    };
+    const tray_open = useTrayOpen();
+    const [feed, setFeed] = useState(tradeBus.snapshot());
+    useEffect(() => {
+        const off_feed = tradeBus.subscribe(() => setFeed(tradeBus.snapshot()));
+        // Also mirror every bulk trade into the left run panel (Summary / Transactions). This mirror is kept
+        // when the tab is left (replaced, never duplicated, on the next visit), because a run keeps trading
+        // while another tab is open and its trades must still be recorded.
+        registerBulkMirror();
         return () => {
             off_feed();
         };
@@ -458,6 +461,7 @@ const BulkTrader = () => {
         setIsStarting(true);
         try {
             run_panel.run_id = `bulk-${Date.now()}`;
+            registerBulkMirror(); // make sure the tray is listening before the first trade settles
             run_panel.toggleDrawer(true);
             run_panel.setActiveTabIndex(1); // show Transactions in the right tray
             const response = await startBulkRun(token, strategies);
