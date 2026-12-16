@@ -234,7 +234,7 @@ const BulkTrader = () => {
         };
     }, [transactions, summary_card, journal, run_panel]);
     const [runId, setRunId] = useState<string | null>(() => sessionStorage.getItem(STORAGE_KEY));
-    const [hasAcceptedRisk, setHasAcceptedRisk] = useState(false);
+    const [hasAcceptedRisk, setHasAcceptedRisk] = useState(true); // pre-ticked so Start works with just stake, TP and SL; untick to block
     const [isStarting, setIsStarting] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
