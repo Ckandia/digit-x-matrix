@@ -220,7 +220,7 @@ export class StrategyEngine {
      * many ticks, and for tick contracts the results carry at most that many different last digits.
      */
     private async _runBurst() {
-        const CHUNK = 25;
+        const CHUNK = 10;
         const cap = Math.max(1, Math.min(5, Math.floor(this.config.max_entry_ticks ?? 3)));
         const stake = this.config.stake;
         const spec = specOf(this.current_contract_type);
@@ -280,7 +280,9 @@ export class StrategyEngine {
         let skipped = 0;
         for (let sent = 0; sent < count && !this._stopRequested; sent += CHUNK) {
             if (sent > 0 && ticks_seen >= cap) {
-                tradeBus.log('info', `${this.label}: ${ticks_seen} ticks passed during the burst; sending the remaining ${count - sent} buys anyway`);
+                skipped = count - sent;
+                tradeBus.log('error', `${this.label}: slippage cap reached (${cap} ticks); ${skipped} buys were not sent`);
+                break;
             }
             const n = Math.min(CHUNK, count - sent);
             let r = await sendChunk(n);
@@ -311,7 +313,10 @@ export class StrategyEngine {
         let open = ids.length;
         for (const contract_id of ids) {
             const sub = this.connection.subscribe({ proposal_open_contract: 1, contract_id }, (data, err) => {
-                if (err) return;
+                if (err) {
+                    tradeBus.log('error', `${this.label}: lost track of contract ${contract_id}: ${err.message}`);
+                    return;
+                }
                 const contract = data?.proposal_open_contract;
                 if (contract) tradeBus.contract(contract);
                 if (!contract?.is_sold) return;

@@ -19,18 +19,8 @@ export const tradeBus = {
     contract(c: Record<string, unknown>) {
         rows = mergeTradeRow(rows, c);
         // Every settled Bulk Trader contract also goes into the Journal (duplicates are merged by contract id).
-        try {
-            journalStore.add(fromContract(c, 'bulk'));
-        } catch (e) {
-            console.error('journal could not record the bulk trade', e);
-        }
-        contract_listeners.forEach(l => {
-            try {
-                l(c);
-            } catch (e) {
-                console.error('trade listener failed', e);
-            }
-        });
+        journalStore.add(fromContract(c, 'bulk'));
+        contract_listeners.forEach(l => l(c));
         notify();
     },
     log(kind: TActivity['kind'], text: string) {

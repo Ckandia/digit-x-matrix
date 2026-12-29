@@ -112,3 +112,19 @@ Changed: AiAgentPanel.tsx, bulk-trader.tsx, analysis-types.ts (run-bias `model` 
 
 ## Not verified here
 Visual layout on real phones/desktop and a DEMO session. The mobile bottom-sheet offset (`--dm-tray-bar`, 7rem) is an estimate of the tray bar's height: check it on a phone and adjust that one variable if the sheet overlaps the bar.
+
+---
+
+# Fix: Bulk Trader trades not reaching the Deriv Transactions tray
+
+**What the AI tab does** (and the Bulk Trader did not): it sends every contract update to `transactions`, `summary_card` AND `run_panel.onBotContractEvent`; it sets its own `run_panel.run_id`; it opens the tray on start; it writes a Journal line. **The Bulk Trader now does the same.**
+
+**Root cause as well.** Every bought contract opened its own `proposal_open_contract` request. A bulk burst (5-20 contracts at once) or a fast AI hit Deriv's rate limit for that call ("You have reached the rate limit for proposal_open_contract"). A rate-limited contract was never tracked, so it never reached the tray, and the bulk engine ignored the error silently (`if (err) return;`).
+
+**Changes**
+* `bulk-trader.tsx`: the mirror also calls `run_panel.onBotContractEvent`; a bulk run sets `run_panel.run_id`, opens the tray and writes "Bulk run started" to the Journal.
+* `derivClient.ts`: every `subscribe({ proposal_open_contract: 1, contract_id })` now shares ONE stream for all open contracts of the connection; each caller only gets its own contract, data exactly as Deriv sent it. A contract reported before its listener existed is replayed. A rate-limit error on the stream is retried with back-off (1, 2, 4, 8 s); listeners are only told after 6 failures in a row. Safety net: a contract with no update for 4 s is asked for once. The AI tab benefits too (far fewer requests).
+* `strategyEngineClient.ts`: a contract-tracking error is written to the log instead of being dropped.
+* Tests: `__tests__/deriv-contract-stream.spec.ts` (9 tests).
+
+Not verified here: a live DEMO session. Start a bulk burst on DEMO and watch the Transactions tab.

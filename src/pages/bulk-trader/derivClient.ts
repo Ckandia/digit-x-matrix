@@ -17,6 +17,15 @@ import { pushHeaderBalance } from './headerBalance';
 let req_id_counter = 1;
 const nextReqId = () => req_id_counter++;
 
+// OPEN CONTRACTS: one stream for all of them. A bulk burst (5-20 contracts at once) or a fast AI used to open one `proposal_open_contract` request PER contract and hit Deriv's
+// rate limit for that call; a rate-limited contract was never tracked, so it never reached Transactions. Now every `subscribe({ proposal_open_contract: 1, contract_id })` shares
+// ONE `proposal_open_contract` stream (all open contracts of the account) and each caller only receives its own contract's updates.
+const POC_QUIET_MS = 4000; // no update for this long: ask for that contract once (a contract that settled before the stream saw it, or a stalled stream)
+const POC_POLL_MS = 2000;
+const POC_MAX_FAILURES = 6; // stream errors in a row (rate limit, ...) before the listeners are told
+const POC_CACHE = 300;
+const isContractRequest = (r: Record<string, unknown>) => r.proposal_open_contract === 1 && r.contract_id !== undefined && Object.keys(r).length === 2;
+
 export type TDerivAccountInfo = {
     account_id: string;
     loginid: string;
@@ -72,6 +81,11 @@ export class DerivClientConnection {
     /** False until Deriv has actually sent a balance; until then `accountInfo.balance` is only the login-time cache. */
     balanceLive = false;
     private closed_on_purpose = false;
+    private poc_listeners = new Map<number, { contract_id: string; cb: TOnUpdate; last: number; timer: ReturnType<typeof setInterval> | null }>();
+    private poc_req_id: number | null = null;
+    private poc_latest = new Map<string, any>();
+    private poc_failures = 0;
+    private poc_retry: ReturnType<typeof setTimeout> | null = null;
     private reconnecting = false;
     private wake: (() => void) | null = null;
     private keepalive: ReturnType<typeof setInterval> | null = null;
@@ -303,6 +317,7 @@ export class DerivClientConnection {
      * push, including the first one. Returns the req_id, needed for unsubscribe().
      */
     subscribe(request: Record<string, unknown>, onUpdate: TOnUpdate): number {
+        if (isContractRequest(request)) return this._subscribeContract(request.contract_id as string | number, onUpdate);
         const req_id = nextReqId();
         this.subscriptions.set(req_id, onUpdate);
         this.sub_requests.set(req_id, request);
@@ -310,7 +325,83 @@ export class DerivClientConnection {
         return req_id;
     }
 
+    /** Follows ONE contract through the shared open-contracts stream (see POC_QUIET_MS). Returns an id for unsubscribe(). */
+    private _subscribeContract(contract_id: string | number, cb: TOnUpdate): number {
+        const id = nextReqId();
+        const key = String(contract_id);
+        const entry = { contract_id: key, cb, last: Date.now(), timer: null as ReturnType<typeof setInterval> | null };
+        this.poc_listeners.set(id, entry);
+        this._ensureContractStream();
+        const cached = this.poc_latest.get(key);
+        if (cached) setTimeout(() => this.poc_listeners.has(id) && cb(cached, null), 0); // it was already reported before this listener existed
+        entry.timer = setInterval(() => {
+            const e = this.poc_listeners.get(id);
+            if (e && Date.now() - e.last >= POC_QUIET_MS) void this._pollContract(id);
+        }, POC_POLL_MS);
+        return id;
+    }
+
+    private _ensureContractStream() {
+        if (this.poc_req_id !== null || this.closed_on_purpose) return;
+        this.poc_req_id = this.subscribe({ proposal_open_contract: 1 }, (data, err) => this._onContractStream(data, err));
+    }
+
+    private _onContractStream(data: any, err: Error | null) {
+        if (err) {
+            // Rate limit or a hiccup: open the stream again with back-off, and only tell the listeners if it keeps failing.
+            const old = this.poc_req_id;
+            this.poc_req_id = null;
+            if (old !== null) void this.unsubscribe(old);
+            this.poc_failures += 1;
+            if (this.poc_failures > POC_MAX_FAILURES) {
+                this.poc_failures = 0;
+                for (const l of [...this.poc_listeners.values()]) l.cb(null, err);
+                return;
+            }
+            if (this.poc_retry) clearTimeout(this.poc_retry);
+            this.poc_retry = setTimeout(() => {
+                this.poc_retry = null;
+                if (this.poc_listeners.size) this._ensureContractStream();
+            }, Math.min(1000 * 2 ** (this.poc_failures - 1), 8000));
+            return;
+        }
+        this.poc_failures = 0;
+        const c = data?.proposal_open_contract;
+        if (!c?.contract_id) return;
+        this._deliverContract(String(c.contract_id), data);
+    }
+
+    private _deliverContract(key: string, data: any) {
+        this.poc_latest.delete(key);
+        this.poc_latest.set(key, data);
+        if (this.poc_latest.size > POC_CACHE) this.poc_latest.delete(this.poc_latest.keys().next().value as string);
+        for (const l of [...this.poc_listeners.values()]) {
+            if (l.contract_id !== key) continue;
+            l.last = Date.now();
+            l.cb(data, null);
+        }
+    }
+
+    /** One-off request for a single contract (the safety net for a contract the stream did not report). Failures are ignored: it is tried again later. */
+    private async _pollContract(id: number) {
+        const e = this.poc_listeners.get(id);
+        if (!e) return;
+        e.last = Date.now(); // never more than one request per quiet period
+        try {
+            const data = await this.send({ proposal_open_contract: 1, contract_id: Number(e.contract_id) });
+            if (data?.proposal_open_contract && this.poc_listeners.has(id)) this._deliverContract(e.contract_id, data);
+        } catch {
+            /* rate limited or offline: the next quiet period tries again */
+        }
+    }
+
     async unsubscribe(req_id: number) {
+        const listener = this.poc_listeners.get(req_id);
+        if (listener) {
+            if (listener.timer) clearInterval(listener.timer);
+            this.poc_listeners.delete(req_id);
+            return; // the shared stream stays open for the other contracts
+        }
         const sub_id = this.subscription_ids.get(req_id);
         this.subscriptions.delete(req_id);
         this.sub_requests.delete(req_id);
@@ -326,6 +417,11 @@ export class DerivClientConnection {
 
     close() {
         this.closed_on_purpose = true;
+        for (const l of this.poc_listeners.values()) if (l.timer) clearInterval(l.timer);
+        this.poc_listeners.clear();
+        this.poc_latest.clear();
+        if (this.poc_retry) clearTimeout(this.poc_retry);
+        this.poc_retry = null;
         if (this.wake && typeof window !== 'undefined') {
             window.removeEventListener('online', this.wake);
             document.removeEventListener('visibilitychange', this.wake);
