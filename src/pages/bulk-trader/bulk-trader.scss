@@ -673,3 +673,284 @@
     border-radius: 6px;
     padding: 6px 10px;
 }
+
+/* ================================================================
+   ROBOT-WORKSHOP VISUAL OVERHAUL (Bulk Trades tab)
+   Stronger neon / industrial look while keeping all controls intact
+   ================================================================ */
+
+.bulk-trader {
+    /* Deeper industrial base */
+    --bt-bg: #07060c;
+    --bt-panel: #12101c;
+    --bt-panel-alt: #1a1628;
+    --bt-border: #3a3358;
+    --bt-text: #f0ecff;
+    --bt-text-dim: #a39bbf;
+    --bt-green: #2fe6a0;
+    --bt-blue: #5ec8ff;
+    --bt-yellow: #ffc857;
+    --bt-accent: #ff9f43;
+    --bt-magenta: #d580ff;
+
+    background:
+        radial-gradient(ellipse 80% 50% at 20% 0%, rgba(94, 200, 255, 0.07), transparent 60%),
+        radial-gradient(ellipse 60% 40% at 90% 80%, rgba(213, 128, 255, 0.06), transparent 55%),
+        var(--bt-bg);
+    border: 1px solid rgba(94, 200, 255, 0.12);
+    box-shadow: inset 0 0 60px rgba(0, 0, 0, 0.45);
+
+    /* Intro header */
+    &__intro {
+        h3 {
+            font-weight: 800;
+            letter-spacing: 0.02em;
+            background: linear-gradient(90deg, #5ec8ff, #d580ff, #ff9f43);
+            -webkit-background-clip: text;
+            background-clip: text;
+            color: transparent;
+            text-shadow: 0 0 30px rgba(94, 200, 255, 0.3);
+        }
+        p {
+            color: var(--bt-text-dim);
+        }
+    }
+
+    /* Status / connection bar */
+    &__status-bar {
+        background: linear-gradient(90deg, #0d1f18, #12101c);
+        border: 1px solid rgba(47, 230, 160, 0.35);
+        box-shadow: 0 0 16px rgba(47, 230, 160, 0.12);
+        border-radius: 10px;
+    }
+
+    /* SIGNAL banner – make it dramatic */
+    &__signal {
+        background: linear-gradient(135deg, #1a1030 0%, #0e1a28 100%);
+        border: 1px solid rgba(94, 200, 255, 0.4);
+        border-radius: 14px;
+        box-shadow:
+            0 0 0 1px rgba(213, 128, 255, 0.15),
+            0 0 28px rgba(94, 200, 255, 0.15),
+            inset 0 1px 0 rgba(255, 255, 255, 0.05);
+        position: relative;
+        overflow: hidden;
+
+        &::before {
+            content: '';
+            position: absolute;
+            inset: 0;
+            background: linear-gradient(105deg, transparent 40%, rgba(94, 200, 255, 0.08) 50%, transparent 60%);
+            animation: bt-signal-sweep 3.5s ease-in-out infinite;
+            pointer-events: none;
+        }
+
+        &--empty {
+            border-color: var(--bt-border);
+            box-shadow: none;
+        }
+    }
+
+    &__signal-tag {
+        background: linear-gradient(90deg, #5ec8ff, #d580ff);
+        color: #0a0812;
+        font-weight: 800;
+        letter-spacing: 0.06em;
+        border-radius: 6px;
+        padding: 3px 10px;
+        box-shadow: 0 0 12px rgba(94, 200, 255, 0.4);
+    }
+
+    /* ENTER NOW emphasis */
+    &__signal-info {
+        strong, .enter-now, [class*='enter'] {
+            color: #2fe6a0;
+            text-shadow: 0 0 10px rgba(47, 230, 160, 0.5);
+        }
+    }
+
+    /* Market / Contract chips */
+    &__chip,
+    .dm-chip,
+    button.dm-chip {
+        background: #16122a !important;
+        border: 1px solid #3a3358 !important;
+        color: var(--bt-text) !important;
+        border-radius: 10px !important;
+        transition: all 0.2s ease;
+        font-weight: 600;
+
+        &:hover:not(:disabled) {
+            border-color: #5ec8ff !important;
+            box-shadow: 0 0 12px rgba(94, 200, 255, 0.25);
+            transform: translateY(-1px);
+        }
+
+        &.is-on,
+        &[aria-pressed='true'],
+        &--active {
+            background: linear-gradient(135deg, #1a3a50, #2a1a40) !important;
+            border-color: #5ec8ff !important;
+            color: #5ec8ff !important;
+            box-shadow: 0 0 14px rgba(94, 200, 255, 0.3);
+        }
+    }
+
+    /* Digit percentage grid – neon cells */
+    &__digit-grid {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        gap: 8px;
+    }
+
+    &__digit-cell {
+        background: #141022;
+        border: 1px solid #2e2848;
+        border-radius: 12px;
+        padding: 10px 6px;
+        text-align: center;
+        transition: all 0.25s ease;
+        position: relative;
+        overflow: hidden;
+
+        &--hot {
+            border-color: #2fe6a0;
+            background: linear-gradient(160deg, #0d2a1c, #141022);
+            box-shadow: 0 0 16px rgba(47, 230, 160, 0.25);
+        }
+        &--cold {
+            border-color: #5ec8ff;
+            background: linear-gradient(160deg, #0d1a2a, #141022);
+            box-shadow: 0 0 12px rgba(94, 200, 255, 0.2);
+        }
+        &--highlight {
+            border-color: #ff9f43;
+            box-shadow: 0 0 18px rgba(255, 159, 67, 0.35);
+            animation: bt-cell-pulse 1.8s ease-in-out infinite;
+        }
+    }
+
+    &__digit-value {
+        font-size: 1.6rem;
+        font-weight: 800;
+        color: #e8e0ff;
+    }
+    &__digit-pct {
+        font-size: 1.1rem;
+        color: var(--bt-text-dim);
+    }
+
+    /* History matrix */
+    &__history-matrix {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+    }
+    &__history-cell {
+        width: 28px;
+        height: 28px;
+        border-radius: 6px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 0.95rem;
+        font-weight: 700;
+        &--even {
+            background: #0d2a1c;
+            color: #2fe6a0;
+            border: 1px solid rgba(47, 230, 160, 0.35);
+        }
+        &--odd {
+            background: #1a1030;
+            color: #d580ff;
+            border: 1px solid rgba(213, 128, 255, 0.35);
+        }
+    }
+
+    /* Main trading panel / trade box */
+    &__panel,
+    .dm-tradebox,
+    .dm-panel {
+        background: linear-gradient(165deg, #16122a 0%, #0e0c18 100%) !important;
+        border: 1px solid rgba(94, 200, 255, 0.28) !important;
+        border-radius: 16px !important;
+        box-shadow:
+            0 0 0 1px rgba(213, 128, 255, 0.08),
+            0 8px 32px rgba(0, 0, 0, 0.4),
+            inset 0 1px 0 rgba(255, 255, 255, 0.04);
+        padding: 18px !important;
+    }
+
+    /* Inputs */
+    input[type='number'],
+    select,
+    .dm-field input {
+        background: #0c0a14 !important;
+        border: 1px solid #3a3358 !important;
+        color: #f0ecff !important;
+        border-radius: 10px !important;
+        padding: 10px 12px !important;
+        transition: border-color 0.2s, box-shadow 0.2s;
+
+        &:focus {
+            border-color: #5ec8ff !important;
+            box-shadow: 0 0 0 3px rgba(94, 200, 255, 0.2) !important;
+            outline: none;
+        }
+    }
+
+    /* Primary action button */
+    &__start-btn,
+    .dm-toggle,
+    button.dm-toggle {
+        background: linear-gradient(135deg, #ff9f43, #ff6b2d) !important;
+        color: #1a0d00 !important;
+        font-weight: 800 !important;
+        border: none !important;
+        border-radius: 12px !important;
+        padding: 14px 20px !important;
+        letter-spacing: 0.03em;
+        box-shadow: 0 4px 20px rgba(255, 159, 67, 0.35);
+        transition: all 0.2s ease;
+
+        &:hover:not(:disabled) {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 28px rgba(255, 159, 67, 0.5);
+        }
+
+        &.is-stop {
+            background: linear-gradient(135deg, #5ec8ff, #3d8bff) !important;
+            color: #041018 !important;
+            box-shadow: 0 4px 20px rgba(94, 200, 255, 0.35);
+        }
+    }
+
+    /* Total at risk */
+    .dm-risk,
+    &__at-risk {
+        background: rgba(255, 159, 67, 0.08);
+        border: 1px solid rgba(255, 159, 67, 0.25);
+        border-radius: 10px;
+        padding: 10px 14px;
+        strong {
+            color: #ff9f43;
+        }
+    }
+
+    /* Session stats */
+    .dm-session,
+    &__session {
+        border-top: 1px solid rgba(94, 200, 255, 0.15);
+        color: #c5bce0;
+    }
+}
+
+/* Signal sweep animation */
+@keyframes bt-signal-sweep {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(100%); }
+}
+@keyframes bt-cell-pulse {
+    0%, 100% { box-shadow: 0 0 12px rgba(255, 159, 67, 0.3); }
+    50% { box-shadow: 0 0 22px rgba(255, 159, 67, 0.55); }
+}
