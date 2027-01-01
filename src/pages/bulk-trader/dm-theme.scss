@@ -367,3 +367,225 @@
         }
     }
 }
+
+/* ============================================================
+   Animated robot-worker layer (visual only)
+   ============================================================ */
+.dm-robots {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    overflow: hidden;
+}
+
+.dm-page {
+    position: relative;
+    isolation: isolate;
+}
+
+/* Make sure real content sits above the robots */
+.dm-page > *:not(.dm-robots),
+.bulk-trader > *:not(.dm-robots),
+.ai-agent-panel > *:not(.dm-robots) {
+    position: relative;
+    z-index: 1;
+}
+
+.dm-robot {
+    position: absolute;
+    opacity: 0.85;
+    filter: drop-shadow(0 0 8px rgba(127, 212, 255, 0.35));
+    transition: opacity 0.3s ease;
+}
+
+/* Positions – Bulk variant */
+.dm-robots--bulk .dm-robot--scout {
+    top: 8%;
+    left: 4%;
+    animation: dm-float-y 4.5s ease-in-out infinite, dm-pulse-glow 3s ease-in-out infinite;
+}
+.dm-robots--bulk .dm-robot--builder {
+    top: 22%;
+    right: 6%;
+    animation: dm-float-x 5s ease-in-out infinite, dm-bob 2.8s ease-in-out infinite;
+}
+.dm-robots--bulk .dm-robot--guard {
+    bottom: 28%;
+    left: 7%;
+    animation: dm-float-y 6s ease-in-out infinite reverse;
+}
+.dm-robots--bulk .dm-robot--runner {
+    bottom: 12%;
+    right: 12%;
+    animation: dm-run 9s linear infinite;
+}
+.dm-robots--bulk .dm-robot--supervisor {
+    top: 45%;
+    right: 4%;
+    animation: dm-bob 3.5s ease-in-out infinite;
+}
+
+/* Positions – AI variant (slightly different layout) */
+.dm-robots--ai .dm-robot--scout {
+    top: 6%;
+    right: 8%;
+    animation: dm-float-y 4.2s ease-in-out infinite, dm-pulse-glow 2.8s ease-in-out infinite;
+}
+.dm-robots--ai .dm-robot--builder {
+    top: 30%;
+    left: 3%;
+    animation: dm-float-x 5.5s ease-in-out infinite;
+}
+.dm-robots--ai .dm-robot--guard {
+    bottom: 22%;
+    right: 5%;
+    animation: dm-float-y 5.8s ease-in-out infinite reverse;
+}
+.dm-robots--ai .dm-robot--runner {
+    bottom: 8%;
+    left: 10%;
+    animation: dm-run 10s linear infinite reverse;
+}
+.dm-robots--ai .dm-robot--supervisor {
+    top: 48%;
+    left: 5%;
+    animation: dm-bob 3.2s ease-in-out infinite;
+}
+
+/* Eye blink */
+.dm-robot__eye {
+    animation: dm-blink 4s ease-in-out infinite;
+}
+@keyframes dm-blink {
+    0%, 92%, 100% { opacity: 1; }
+    95%, 97% { opacity: 0.15; }
+}
+
+/* Antenna pulse */
+.dm-robot__antenna {
+    animation: dm-pulse-glow 2s ease-in-out infinite;
+}
+
+/* Beam sweep */
+.dm-robot__beam {
+    animation: dm-beam 2.4s ease-in-out infinite;
+    transform-origin: bottom center;
+}
+.dm-robot__beam-tip {
+    animation: dm-pulse-glow 1.6s ease-in-out infinite;
+}
+@keyframes dm-beam {
+    0%, 100% { transform: rotate(-12deg); opacity: 0.7; }
+    50% { transform: rotate(12deg); opacity: 1; }
+}
+
+/* Arm wiggle */
+.dm-robot__arm {
+    animation: dm-arm 1.8s ease-in-out infinite alternate;
+    transform-origin: left center;
+}
+@keyframes dm-arm {
+    from { transform: rotate(-8deg); }
+    to { transform: rotate(10deg); }
+}
+
+/* Leg run cycle */
+.dm-robot__leg {
+    animation: dm-leg 0.45s ease-in-out infinite alternate;
+}
+@keyframes dm-leg {
+    from { transform: rotate(-15deg); }
+    to { transform: rotate(15deg); }
+}
+
+/* Core motion keyframes */
+@keyframes dm-float-y {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-14px); }
+}
+@keyframes dm-float-x {
+    0%, 100% { transform: translateX(0); }
+    50% { transform: translateX(12px); }
+}
+@keyframes dm-bob {
+    0%, 100% { transform: translateY(0) scale(1); }
+    50% { transform: translateY(-8px) scale(1.04); }
+}
+@keyframes dm-run {
+    0% { transform: translateX(0) scaleX(1); }
+    45% { transform: translateX(60px) scaleX(1); }
+    50% { transform: translateX(60px) scaleX(-1); }
+    95% { transform: translateX(0) scaleX(-1); }
+    100% { transform: translateX(0) scaleX(1); }
+}
+@keyframes dm-pulse-glow {
+    0%, 100% { filter: drop-shadow(0 0 4px rgba(127, 212, 255, 0.4)); }
+    50% { filter: drop-shadow(0 0 14px rgba(255, 184, 107, 0.7)); }
+}
+
+/* Energy lines */
+.dm-robots__energy {
+    position: absolute;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, #7fd4ff, #c5a3ff, transparent);
+    opacity: 0.35;
+    border-radius: 2px;
+    animation: dm-energy 6s linear infinite;
+}
+.dm-robots__energy--1 {
+    top: 18%;
+    left: -20%;
+    width: 40%;
+    animation-duration: 7s;
+}
+.dm-robots__energy--2 {
+    top: 55%;
+    left: -30%;
+    width: 55%;
+    animation-duration: 9s;
+    animation-delay: -2s;
+}
+.dm-robots__energy--3 {
+    top: 78%;
+    left: -15%;
+    width: 35%;
+    animation-duration: 5.5s;
+    animation-delay: -4s;
+}
+@keyframes dm-energy {
+    0% { transform: translateX(0); opacity: 0; }
+    15% { opacity: 0.4; }
+    85% { opacity: 0.4; }
+    100% { transform: translateX(140vw); opacity: 0; }
+}
+
+/* Stronger panel glow when running */
+.dm-panel.is-running,
+.dm-tradebox:has(.dm-toggle.is-stop) {
+    box-shadow: 0 0 0 1px var(--dm-accent), 0 0 24px rgba(255, 184, 107, 0.25);
+    animation: dm-panel-pulse 2.5s ease-in-out infinite;
+}
+@keyframes dm-panel-pulse {
+    0%, 100% { box-shadow: 0 0 0 1px var(--dm-accent), 0 0 18px rgba(255, 184, 107, 0.2); }
+    50% { box-shadow: 0 0 0 1px var(--dm-blue), 0 0 28px rgba(127, 212, 255, 0.3); }
+}
+
+/* Subtle animated grid background for both tabs */
+.dm-page::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image:
+        linear-gradient(rgba(127, 212, 255, 0.03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(127, 212, 255, 0.03) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(ellipse at center, black 20%, transparent 75%);
+    pointer-events: none;
+    z-index: 0;
+    animation: dm-grid-drift 40s linear infinite;
+}
+@keyframes dm-grid-drift {
+    from { background-position: 0 0; }
+    to { background-position: 48px 48px; }
+}

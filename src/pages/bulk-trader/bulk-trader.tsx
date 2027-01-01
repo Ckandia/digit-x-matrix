@@ -26,6 +26,7 @@ import { useTrayOpen } from './trayAware';
 import { keepScreenAwake } from './wakeLock';
 import { tradeBus } from './tradeBus';
 import './dm-theme.scss';
+import RobotWorkers from './RobotWorkers';
 import './bulk-trader.scss';
 
 const DIGIT_CHIPS: [string, string][] = [
@@ -464,6 +465,7 @@ const BulkTrader = () => {
 
     return (
         <div className={`bulk-trader dm-page${tray_open ? ' dm-tray-open' : ''}`} ref={rootRef}>
+            <RobotWorkers variant="bulk" />
             <div className='bulk-trader__intro'>
                 <h3>{localize('Bulk Trades')}</h3>
                 <p>

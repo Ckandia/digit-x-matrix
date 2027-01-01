@@ -39,6 +39,7 @@ import { activeAccount } from '../journal/derivMapping';
 import { journalStore } from '../journal/journalStore';
 import { labReport, suggestLimits, TLabRow } from './strategyLab';
 import './ai-agent-panel.scss';
+import RobotWorkers from './RobotWorkers';
 
 const RISK_LEVELS: { value: TRiskLevel; label: string }[] = [
     { value: 'conservative', label: 'Conservative' },
@@ -450,6 +451,7 @@ const AiAgentPanel = ({
 
     return (
         <section className={`ai-agent-panel dm-page${tray_open ? ' dm-tray-open' : ''}`}>
+            <RobotWorkers variant="ai" />
             <div className='dm-split'>
                 <div className='dm-main'>
                     <div className='dm-hero'>
