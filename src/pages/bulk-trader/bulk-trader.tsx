@@ -58,29 +58,33 @@ const DigitGrid = ({
     coldDigit: number;
     highlightedDigit?: number;
 }) => (
-    <div className='bulk-trader__digit-grid'>
-        {Array.from({ length: 10 }, (_, digit) => {
-            const pct = percentages[digit] ?? 0;
-            const is_hot = digit === hotDigit;
-            const is_cold = digit === coldDigit;
-            const is_highlighted = digit === highlightedDigit;
-            return (
-                <div
-                    key={digit}
-                    className={[
-                        'bulk-trader__digit-cell',
-                        is_hot && 'bulk-trader__digit-cell--hot',
-                        is_cold && 'bulk-trader__digit-cell--cold',
-                        is_highlighted && 'bulk-trader__digit-cell--highlight',
-                    ]
-                        .filter(Boolean)
-                        .join(' ')}
-                >
-                    <span className='bulk-trader__digit-value'>{digit}</span>
-                    <span className='bulk-trader__digit-pct'>{pct.toFixed(2)}%</span>
-                </div>
-            );
-        })}
+    <div className='bulk-trader__digit-stage'>
+        <div className='bulk-trader__digit-stage-scan' />
+        <div className='bulk-trader__digit-stage-label'>DIGIT MATRIX · LIVE SCAN</div>
+        <div className='bulk-trader__digit-grid'>
+            {Array.from({ length: 10 }, (_, digit) => {
+                const pct = percentages[digit] ?? 0;
+                const is_hot = digit === hotDigit;
+                const is_cold = digit === coldDigit;
+                const is_highlighted = digit === highlightedDigit;
+                return (
+                    <div
+                        key={digit}
+                        className={[
+                            'bulk-trader__digit-cell',
+                            is_hot && 'bulk-trader__digit-cell--hot',
+                            is_cold && 'bulk-trader__digit-cell--cold',
+                            is_highlighted && 'bulk-trader__digit-cell--highlight',
+                        ]
+                            .filter(Boolean)
+                            .join(' ')}
+                    >
+                        <span className='bulk-trader__digit-value'>{digit}</span>
+                        <span className='bulk-trader__digit-pct'>{pct.toFixed(2)}%</span>
+                    </div>
+                );
+            })}
+        </div>
     </div>
 );
 
@@ -464,16 +468,24 @@ const BulkTrader = () => {
     const opposite_matches_signal = Boolean(topSignal && opposite_type && topSignal.contract_type === opposite_type);
 
     return (
-        <div className={`bulk-trader dm-page${tray_open ? ' dm-tray-open' : ''}${is_running ? ' is-running' : ''}`} ref={rootRef}>
-            <RobotWorkers variant="bulk" />
-            <div className='bulk-trader__intro'>
-                <h3>{localize('Bulk Trades')}</h3>
-                <p>
-                    {localize(
-                        'The backend analyses live digit ticks and surfaces a statistical signal here. You choose whether to act on it — nothing trades until you start a run.'
-                    )}
-                </p>
-            </div>
+        <div className={`bulk-trader dm-page bt-deck${tray_open ? ' dm-tray-open' : ''}${is_running ? ' is-running' : ''}`} ref={rootRef}>
+            <header className='bt-deck__header'>
+                <div className='bt-deck__title-block'>
+                    <h3>{localize('Bulk Trades')}</h3>
+                    <p>
+                        {localize(
+                            'Live digit stage · robots scan the matrix · nothing trades until you start a run.'
+                        )}
+                    </p>
+                </div>
+                {is_running && (
+                    <div className='bt-deck__live' role='status'>
+                        <span className='bt-deck__live-dot' />
+                        <span className='bt-deck__live-text'>LIVE RUN</span>
+                        <span className='bt-deck__live-sub'>scanning · executing</span>
+                    </div>
+                )}
+            </header>
 
 
             {!backend_configured && (
@@ -506,8 +518,18 @@ const BulkTrader = () => {
 
             <SignalBanner signal={topSignal} totalTicks={stats?.total_ticks ?? 0} onEnter={applySignal} />
 
-            <div className='bulk-trader__console'>
-                <div className='bulk-trader__panel'>
+            <div className='bulk-trader__console bt-deck__body'>
+                <div className='bulk-trader__panel bulk-trader__panel--matrix bt-deck__stage'>
+                    <RobotWorkers variant="bulk" />
+                    <DigitGrid
+                        percentages={stats?.digit_percentages ?? new Array(10).fill(0)}
+                        hotDigit={stats?.hot_digit ?? -1}
+                        coldDigit={stats?.cold_digit ?? -1}
+                        highlightedDigit={spec.barrier_digit ?? (contract_meta?.needs_prediction ? prediction : undefined)}
+                    />
+                    <HistoryMatrix digits={stats?.last_digits ?? []} />
+                </div>
+                <div className='bulk-trader__panel bt-deck__controls'>
                     <div className='bulk-trader__field-row'>
                         <div className='bulk-trader__field dm-fullrow' role='group' aria-label={localize('Market')}>
                                 <span>{localize('MARKET')}</span>
@@ -783,15 +805,6 @@ const BulkTrader = () => {
                     />
                     </div>
 
-                <div className='bulk-trader__panel bulk-trader__panel--matrix'>
-                    <DigitGrid
-                        percentages={stats?.digit_percentages ?? new Array(10).fill(0)}
-                        hotDigit={stats?.hot_digit ?? -1}
-                        coldDigit={stats?.cold_digit ?? -1}
-                        highlightedDigit={spec.barrier_digit ?? (contract_meta?.needs_prediction ? prediction : undefined)}
-                    />
-                    <HistoryMatrix digits={stats?.last_digits ?? []} />
-                </div>
             </div>
 
             {!is_running && (

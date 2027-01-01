@@ -450,10 +450,23 @@ const AiAgentPanel = ({
     const panel_hint = stopReason && status === 'stopped' ? localize('Last run stopped: {{reason}}', { reason: stopReason }) : null;
 
     return (
-        <section className={`ai-agent-panel dm-page${tray_open ? ' dm-tray-open' : ''}${is_running ? ' is-running' : ''}`}>
-            <RobotWorkers variant="ai" />
-            <div className='dm-split'>
-                <div className='dm-main'>
+        <section className={`ai-agent-panel dm-page bt-deck${tray_open ? ' dm-tray-open' : ''}${is_running ? ' is-running' : ''}`}>
+            <header className='bt-deck__header'>
+                <div className='bt-deck__title-block'>
+                    <h3>{localize('AI Trader')}</h3>
+                    <p>{localize('Digit Galaxy · robots scan every 1s market · stake / TP / SL in the command panel')}</p>
+                </div>
+                {is_running && (
+                    <div className='bt-deck__live' role='status'>
+                        <span className='bt-deck__live-dot' />
+                        <span className='bt-deck__live-text'>LIVE RUN</span>
+                        <span className='bt-deck__live-sub'>scanning · executing</span>
+                    </div>
+                )}
+            </header>
+            <div className='dm-split bt-deck__body'>
+                <div className='dm-main bt-deck__stage'>
+                    <RobotWorkers variant="ai" />
                     <div className='dm-hero'>
                         <div className={`dm-ring${scannedMarkets(snapshots) ? ' is-live' : ''}`} />
                         <div>
@@ -464,6 +477,7 @@ const AiAgentPanel = ({
                     <MarketGrid snapshots={snapshots} selected={selected} onSelect={setSelected} disabled={is_running || status === 'connecting'} />
                     <div className='dm-disclaimer'>{localize('Percentages are past ticks, not win chances. Payouts differ by contract. Trading involves risk. Powered by Deriv.')}</div>
                 </div>
+                <div className='bt-deck__controls'>
                 <AiTradingPanel
                     market={selected ? longMarket(selected.symbol) : null}
                     side={sel_cell && sel_cell.share !== null ? sel_cell.side : undefined}
@@ -486,6 +500,7 @@ const AiAgentPanel = ({
                     currency={currency}
                     hint={panel_hint}
                 />
+                </div>
             </div>
             <header className='ai-agent-panel__header'>
                 <h3>{localize('AI auto-trader')}</h3>
