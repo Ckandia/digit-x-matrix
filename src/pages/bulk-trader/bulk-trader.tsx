@@ -464,7 +464,7 @@ const BulkTrader = () => {
     const opposite_matches_signal = Boolean(topSignal && opposite_type && topSignal.contract_type === opposite_type);
 
     return (
-        <div className={`bulk-trader dm-page${tray_open ? ' dm-tray-open' : ''}`} ref={rootRef}>
+        <div className={`bulk-trader dm-page${tray_open ? ' dm-tray-open' : ''}${is_running ? ' is-running' : ''}`} ref={rootRef}>
             <RobotWorkers variant="bulk" />
             <div className='bulk-trader__intro'>
                 <h3>{localize('Bulk Trades')}</h3>

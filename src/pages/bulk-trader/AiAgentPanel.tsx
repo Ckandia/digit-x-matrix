@@ -450,7 +450,7 @@ const AiAgentPanel = ({
     const panel_hint = stopReason && status === 'stopped' ? localize('Last run stopped: {{reason}}', { reason: stopReason }) : null;
 
     return (
-        <section className={`ai-agent-panel dm-page${tray_open ? ' dm-tray-open' : ''}`}>
+        <section className={`ai-agent-panel dm-page${tray_open ? ' dm-tray-open' : ''}${is_running ? ' is-running' : ''}`}>
             <RobotWorkers variant="ai" />
             <div className='dm-split'>
                 <div className='dm-main'>
