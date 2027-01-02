@@ -11,9 +11,6 @@ import {
     ALL_FAMILY_KEYS,
     DEFAULT_MAX_LATENCY_MS,
     CONTRACT_FAMILIES,
-    TRADE_PAIRS,
-    ALL_PAIR_KEYS,
-    ALL_BASKET_KEYS,
     RISK_PRESETS,
     TAutoPilotConfig,
     TAutoPilotEvent,
@@ -26,7 +23,6 @@ import { useStore } from '@/hooks/useStore';
 import { MessageTypes } from '@/external/bot-skeleton';
 import { getDurationTicks, mergeTradeRow } from './tradeHistory';
 import type { TRecoveryMode } from './autoPilotEngine';
-import { BasketStatsCard } from './BasketStatsCard';
 import { AiTradingPanel } from './AiTradingPanel';
 import { MarketGrid, type TGridSel } from './MarketGrid';
 import { gridCell, longMarket, pinSnapshots, scannedMarkets, shareText } from './gridData';
@@ -39,7 +35,9 @@ import { activeAccount } from '../journal/derivMapping';
 import { journalStore } from '../journal/journalStore';
 import { labReport, suggestLimits, TLabRow } from './strategyLab';
 import './ai-agent-panel.scss';
-import RobotWorkers from './RobotWorkers';
+
+/** One signal from the back end = ONE contract on ONE market. No baskets, no pairs, no second side. */
+const SINGLE_CONTRACT = { basket_mode: false, pairs_only: false, both_sides: false, overlap_pairs: false };
 
 const RISK_LEVELS: { value: TRiskLevel; label: string }[] = [
     { value: 'conservative', label: 'Conservative' },
@@ -262,7 +260,7 @@ const AiAgentPanel = ({
         if (is_running || presetBalance == null) return;
         const preset_config = buildConfigFromPreset(riskLevel, presetBalance);
         capStopLossRef.current = preset_config.stop_loss; // the hard cap the AI may never exceed
-        setConfig(preset_config);
+        setConfig({ ...preset_config, ...SINGLE_CONTRACT });
     }, [riskLevel, presetBalance, is_running]);
 
     const updateField = (key: keyof TAutoPilotConfig, value: number) => {
@@ -450,23 +448,9 @@ const AiAgentPanel = ({
     const panel_hint = stopReason && status === 'stopped' ? localize('Last run stopped: {{reason}}', { reason: stopReason }) : null;
 
     return (
-        <section className={`ai-agent-panel dm-page bt-deck${tray_open ? ' dm-tray-open' : ''}${is_running ? ' is-running' : ''}`}>
-            <header className='bt-deck__header'>
-                <div className='bt-deck__title-block'>
-                    <h3>{localize('AI Trader')}</h3>
-                    <p>{localize('Digit Galaxy · robots scan every 1s market · stake / TP / SL in the command panel')}</p>
-                </div>
-                {is_running && (
-                    <div className='bt-deck__live' role='status'>
-                        <span className='bt-deck__live-dot' />
-                        <span className='bt-deck__live-text'>LIVE RUN</span>
-                        <span className='bt-deck__live-sub'>scanning · executing</span>
-                    </div>
-                )}
-            </header>
-            <div className='dm-split bt-deck__body'>
-                <div className='dm-main bt-deck__stage'>
-                    <RobotWorkers variant="ai" />
+        <section className={`ai-agent-panel dm-page${tray_open ? ' dm-tray-open' : ''}`}>
+            <div className='dm-split'>
+                <div className='dm-main'>
                     <div className='dm-hero'>
                         <div className={`dm-ring${scannedMarkets(snapshots) ? ' is-live' : ''}`} />
                         <div>
@@ -477,7 +461,6 @@ const AiAgentPanel = ({
                     <MarketGrid snapshots={snapshots} selected={selected} onSelect={setSelected} disabled={is_running || status === 'connecting'} />
                     <div className='dm-disclaimer'>{localize('Percentages are past ticks, not win chances. Payouts differ by contract. Trading involves risk. Powered by Deriv.')}</div>
                 </div>
-                <div className='bt-deck__controls'>
                 <AiTradingPanel
                     market={selected ? longMarket(selected.symbol) : null}
                     side={sel_cell && sel_cell.share !== null ? sel_cell.side : undefined}
@@ -500,12 +483,11 @@ const AiAgentPanel = ({
                     currency={currency}
                     hint={panel_hint}
                 />
-                </div>
             </div>
             <header className='ai-agent-panel__header'>
                 <h3>{localize('AI auto-trader')}</h3>
                 <p>
-                    <InfoNote text={localize('Reads your balance and sets the stake from a risk level. The backend reads the tick stream of every market and sends entry signals; the AI buys the strongest one on the very next tick, on 1 tick (Only Ups/Only Downs on 2). The stake grows only on a winning streak (reverse martingale) and returns to the base stake after a loss: there is no recovery ladder. The signal is a statistical description of recent ticks, not a win-probability estimate.')} />
+                    <InfoNote text={localize('Reads your balance and sets the stake from a risk level. The back end sends entry signals and the AI buys one contract per signal. A signal describes recent ticks, it is not a win chance.')} />
                 </p>
             </header>
 
@@ -692,7 +674,7 @@ const AiAgentPanel = ({
                     )}
 
                     <div className='ai-agent-panel__hint'>
-                        <InfoNote text={localize('Entries come from the backend: it reads the tick stream and flags a contract the moment consecutive ticks favour it in a market whose bias favours it: Even/Odd and Over 4/Under 5 on 2 AND on 3 ticks (Even 2,4,6; Odd 1,3,7; Over 4 5,8,9; Under 5 2,1,4), Only Ups/Only Downs from 2 ticks (both are bought together, and only when a winning side pays more than both stakes), Rise/Fall from 2 ticks (Rise and Only Ups only in a confirmed higher-high trend, Fall and Only Downs only in a lower-low trend, checked by the backend). The AI buys on the very next tick after the signal, across all markets. There is no recovery ladder and no paper test first.')} />
+                        <InfoNote text={localize('Entries come from the back end. Each signal buys one contract on one market, on the very next tick. The AI waits for that trade to finish before buying again.')} />
                     </div>
                     {is_running && (
                         <div className='ai-agent-panel__hint'>
@@ -704,57 +686,16 @@ const AiAgentPanel = ({
                         <label style={{ display: 'block' }}>
                             <input
                                 type='checkbox'
-                                checked={config?.basket_mode === true}
-                                disabled={!config || status === 'connecting'}
-                                onChange={e => config && setConfig({ ...config, basket_mode: e.target.checked, basket_keys: config.basket_keys ?? ALL_BASKET_KEYS })}
-                            />{' '}
-                            <strong>{localize('2-contract basket: buy exactly two contracts at the same time')}</strong>{' '}
-                            <InfoNote text={localize('No entry filters: a basket is bought as soon as both quotes are valid. The backend tracks only: Over/Under = the most and least appearing digit, Even/Odd = the high % and low %, Only Ups / Only Downs = the volatility. The digit basket (Even or Odd by the high % side, Over 4 or Under 5 by the most/least appearing digit) is always available; Only Ups + Only Downs (BOTH sides bought) is available while the volatility is high and is PRIORITISED. Both contracts are bought in the same tick, stake split 50/50. Martingale: after ANY basket that ends in a net loss the total stake is multiplied (x1.5 by default, up to the step limit and never beyond what the stop loss allows); a net profit goes back to the base stake. The AI switches market only when its current run is in overall profit.')} />
-                        </label>
-                    </div>
-                    <div className='ai-agent-panel__hint'>
-                        <label style={{ display: 'block' }}>
-                            <input
-                                type='checkbox'
-                                checked={config?.pairs_only === true}
-                                disabled={!config || status === 'connecting'}
-                                onChange={e => config && setConfig({ ...config, pairs_only: e.target.checked, pair_keys: config.pair_keys ?? ALL_PAIR_KEYS })}
-                            />{' '}
-                            <strong>{localize('Pairs only: fire both contracts at the same time')}</strong>{' '}
-                            <InfoNote text={localize('The AI trades only the ticked pairs and buys both legs of a pair on the same tick, same market, same stake each; the two results count as one trade. A single contract is never bought in this mode. Not a hedge: you pay two stakes and each leg still pays under 2x, so a pair can lose both legs.')} />
-                        </label>
-                        {config?.pairs_only === true &&
-                            TRADE_PAIRS.map(pair => (
-                                <label key={pair.key} style={{ display: 'block', marginLeft: 18 }}>
-                                    <input
-                                        type='checkbox'
-                                        checked={(config.pair_keys ?? ALL_PAIR_KEYS).includes(pair.key)}
-                                        disabled={status === 'connecting'}
-                                        onChange={e => {
-                                            const current = config.pair_keys ?? ALL_PAIR_KEYS;
-                                            const next = e.target.checked ? [...current, pair.key] : current.filter(k => k !== pair.key);
-                                            if (next.length === 0) return; // at least one pair must stay ticked
-                                            setConfig({ ...config, pair_keys: Array.from(new Set(next)) });
-                                        }}
-                                    />{' '}
-                                    {localize(pair.label)}
-                                </label>
-                            ))}
-                    </div>
-                    <div className='ai-agent-panel__hint'>
-                        <label style={{ display: 'block' }}>
-                            <input
-                                type='checkbox'
                                 checked={config?.stay_on_market === true}
                                 disabled={!config || status === 'connecting'}
                                 onChange={e => config && setConfig({ ...config, stay_on_market: e.target.checked })}
                             />{' '}
-                            <strong>{localize('After a loss, recover on the same market and pair')}</strong>{' '}
+                            <strong>{localize('After a loss, recover on the same market and contract')}</strong>{' '}
                             <InfoNote text={localize('Off: the AI prefers the market traded least recently, so after a loss it moves to another market and contract. On: it stays on the same market and pair and switches only after the number of losses in a row, or the seconds without an entry, set below. A win frees it to pick any market again.')} />
                         </label>
                     </div>
                     <div className='ai-agent-panel__hint'>
-                        <strong>{localize('Contracts the AI may trade')}</strong>{config?.pairs_only === true ? ` (${localize('not used while Pairs only is on')})` : ''}
+                        <strong>{localize('Contracts the AI may trade')}</strong>
                         {CONTRACT_FAMILIES.map(family => {
                             const ticked = (config?.contract_families ?? ALL_FAMILY_KEYS).includes(family.key);
                             return (
@@ -775,25 +716,6 @@ const AiAgentPanel = ({
                                 </label>
                             );
                         })}
-                        <label style={{ display: 'block' }}>
-                            <input
-                                type='checkbox'
-                                checked={config?.both_sides !== false}
-                                disabled={!config || status === 'connecting'}
-                                onChange={e => config && setConfig({ ...config, both_sides: e.target.checked })}
-                            />{' '}
-                            <InfoNote text={localize('Both sides: the AI buys Only Ups AND Only Downs together on the same market (same stake each). Every other contract is a single trade. The two results count as one trade. Careful: both can lose when the ticks neither only rise nor only fall, which is the usual case, so the doubled payout of the one that wins does not reliably cover the other.')} />
-                        </label>
-                        <label style={{ display: 'block' }}>
-                            <input
-                                type='checkbox'
-                                checked={config?.overlap_pairs !== false}
-                                disabled={!config || status === 'connecting'}
-                                onChange={e => config && setConfig({ ...config, overlap_pairs: e.target.checked })}
-                            />{' '}
-                            {localize('Pairs')}{' '}
-                            <InfoNote text={localize('When the last 2 or 3 digits all favour two contracts at once (0, 2, 4 are both even and under 5; 5, 7, 9 are both odd and over 4), the backend flags it and the AI buys both together, the way Only Ups and Only Downs are bought. This is not a hedge: both win on 3 digits, one wins on 4 digits and neither wins on 3, so you still pay two stakes and the odds do not change.')} />
-                        </label>
                     </div>
                     <label className='ai-agent-panel__hint'>
                         {localize('Stake method')}{' '}
@@ -1008,7 +930,6 @@ const AiAgentPanel = ({
                 </div>
             )}
 
-            <BasketStatsCard snapshots={snapshots} />
 
 
             {(history.length > 0 || activity.length > 0) && (

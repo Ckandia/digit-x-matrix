@@ -44,7 +44,7 @@ export const AiTradingPanel = (p: TProps) => {
             <h2>{localize('Trading panel')}</h2>
             <div className='dm-selected'>
                 <div className='dm-selected__market'>{p.market ?? localize('All 1s markets (the AI chooses)')}</div>
-                <div className='dm-selected__side'>{p.side ?? localize('Auto baskets')}</div>
+                <div className='dm-selected__side'>{p.side ?? localize('One contract per signal')}</div>
                 <div className='dm-selected__share'>{p.share ? localize('Seen {{share}} in recent ticks', { share: p.share }) : localize('Tap a result in the grid to look at it.')}</div>
                 {p.pinned && (
                     <button type='button' className='dm-link' disabled={p.running} onClick={p.onClearPin}>
@@ -55,7 +55,7 @@ export const AiTradingPanel = (p: TProps) => {
             <NumField id='dm-stake' label={`${localize('Stake')} (${p.currency})`} value={p.stake} disabled={p.fieldsDisabled} onChange={p.onStake} />
             <div className='dm-field'>
                 <label htmlFor='dm-ticks'>{localize('Duration (ticks)')}</label>
-                <input id='dm-ticks' readOnly disabled value={localize('Set by the AI: digits 1, Only Ups / Downs 2')} />
+                <input id='dm-ticks' readOnly disabled value={localize('Set by the AI (1-2 ticks)')} />
             </div>
             <div className='dm-two'>
                 <NumField id='dm-tp' label={localize('Take profit')} value={p.takeProfit} disabled={p.fieldsDisabled} onChange={p.onTakeProfit} />
